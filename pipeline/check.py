@@ -17,6 +17,8 @@ from bs4 import BeautifulSoup
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from .snapshots import is_internal
+
 UA = "LinkRotChecker/1.0 (final-year project; document link audit)"
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -165,12 +167,18 @@ def is_root_path(p: str) -> bool:
 
 class Checker:
     def __init__(self, timeout_read=10.0, retries=1, wayback_base="https://archive.org",
-                 wayback_web="https://web.archive.org", per_host=2, use_wayback=True):
+                 wayback_web="https://web.archive.org", per_host=2, use_wayback=True,
+                 snapshots=None, private=False, internal_domains=(), models=None):
         self.timeout = httpx.Timeout(connect=5.0, read=timeout_read, write=5.0, pool=30.0)
         self.retries = retries
         self.wayback_base = wayback_base.rstrip("/")
         self.wayback_web = wayback_web.rstrip("/")
         self.use_wayback = use_wayback
+        self.snapshots = snapshots              # SnapshotStore or None
+        self.private = private                  # True: never call an outside service
+        self.internal_domains = tuple(internal_domains)
+        self.models = models                    # pipeline.models.Models or None
+        self._wb_is_local = host_of(self.wayback_base) in ("localhost", "127.0.0.1")
         self.per_host = per_host
         self._host_locks: dict[str, threading.Semaphore] = {}
         self._lock = threading.Lock()
@@ -250,7 +258,36 @@ class Checker:
         f.final_url = cur
         return f
 
-    # ------------------------------------------------------------ wayback
+    # ------------------------------------------------------------ reference copy of the original
+
+    def outside_allowed(self, url: str) -> bool:
+        """May this address be sent to the archive service? Never in private mode, never for internal hosts."""
+        if self._wb_is_local:           # demo: the "archive" runs on this machine
+            return True
+        if self.private:
+            return False
+        return not is_internal(url, self.internal_domains)
+
+    def reference(self, url: str, timestamp: str = "") -> dict:
+        """Best copy of the page as the author linked it: our own snapshot first, archive.org second."""
+        if self.snapshots is not None:
+            ref = self.snapshots.reference(url, timestamp)
+            if ref:
+                return ref
+        if not self.outside_allowed(url):
+            return {}
+        out = self.wayback(url, timestamp)
+        if out.get("ok"):
+            out.setdefault("origin", "wayback")
+        return out
+
+    def remember(self, url: str, f: "Fetch"):
+        """Save a healthy page in the local snapshot store."""
+        if self.snapshots is not None and f.status == 200 and f.text:
+            try:
+                self.snapshots.save(url, f.title, f.text, f.status)
+            except Exception:
+                pass
 
     def wayback(self, url: str, timestamp: str = "") -> dict:
         """Closest archived copy (Wayback Availability API) + its title/text."""
@@ -377,7 +414,7 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     # or when there is any redirect (cheap insurance)
     arch = {}
     if (redirected or changed_domain) and not light:
-        arch = ck.wayback(url, doc_date)
+        arch = ck.reference(url, doc_date)
         if arch.get("ok"):
             arch["title_sim"] = title_sim(arch["title"], f.title)
             arch["text_sim"] = text_sim(arch["text"], f.text)
@@ -387,9 +424,24 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if changed_domain and arch.get("ok") and arch["title_sim"] < 0.5 and arch["text_sim"] < 0.2:
         return res("OFF_TOPIC", f"now on a different domain ({host_of(f.final_url)}); does not match the archived page",
                    "medium", f, archive=_slim(arch), probe=probe_info)
+    # trained page-state model: a second opinion on pages the rules call healthy
+    if ck.models is not None and ck.models.page_state is not None and not light:
+        ps = ck.models.page_state.predict(f.title, f.text)
+        probe_info["page_state"] = ps
+        if ps["label"] != "ok" and ps["prob"] >= ck.models.page_state.threshold:
+            lab = {"not_found": "SOFT_404", "parked": "PARKED"}.get(ps["label"])
+            if lab:
+                return res(lab, f"trained page-state model: looks like a '{ps['label']}' page (p={ps['prob']:.2f})",
+                           "medium", f, archive=_slim(arch), probe=probe_info)
+            if ps["label"] == "login":
+                return res("BLOCKED", f"trained page-state model: login or access wall (p={ps['prob']:.2f})",
+                           "unknown", f, archive=_slim(arch), probe=probe_info)
     if redirected:
+        ck.remember(f.final_url, f)
         return res("REDIRECT_OK", f"redirected to {host_of(f.final_url)}{final_path}", "medium", f,
                    archive=_slim(arch), probe=probe_info)
+    if not light:
+        ck.remember(url, f)
     return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
 
 

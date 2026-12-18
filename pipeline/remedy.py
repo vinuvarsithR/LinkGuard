@@ -1,7 +1,10 @@
-"""Parts 3-4: find replacement candidates and verify them against the archived original.
+"""Parts 3-4: find replacement candidates and verify them against a saved copy of the original.
 
-No trained model. Verification = title similarity (difflib), text similarity
-(TF-IDF cosine), same-site check and fake-page checks.
+Reference copy: our own snapshot store first, archive.org second (public links only).
+Candidates: site redirect, address variants, moved local file, search over the
+organisation's own pages (BM25 + fine-tuned E5, pipeline/index.py), archived copy.
+Verification: the trained verifier (pipeline/models.py) when it is installed;
+otherwise the original rule score (TF-IDF text + title + same site + source + freshness).
 """
 from __future__ import annotations
 
@@ -13,17 +16,20 @@ from urllib.parse import urlsplit, urlunsplit, unquote
 import datetime as dt
 
 from .check import (Checker, CheckResult, classify, title_sim, text_sim, reg_domain, host_of, LABELS)
+from .textfmt import query_text, page_text
 
 SOURCE_PRIOR = {
     "permanent_redirect": 0.9,
     "url_variant": 0.8,
     "local_file": 0.8,
+    "repo_search": 0.6,
     "wayback": 0.5,
 }
 SOURCE_NAME = {
     "permanent_redirect": "Site's own permanent redirect",
     "url_variant": "Small change to the address",
     "local_file": "Same file found elsewhere in the folder",
+    "repo_search": "Found by searching your own pages",
     "wayback": "Archived copy (Wayback Machine)",
 }
 VETO_LABELS = {"SOFT_404", "REDIRECT_HOMEPAGE", "PARKED", "OFF_TOPIC", "REDIRECT_SECTION"}
@@ -41,6 +47,8 @@ class Candidate:
     text_sim: float = 0.0
     same_site: bool = False
     fresh: float = 1.0
+    model_prob: float | None = None      # trained verifier: P(same content as the original)
+    search_rank: int | None = None       # position in the repository search results
     veto: str = ""
     score: float = 0.0
     bucket: str = ""          # AUTO / SUGGEST / MANUAL
@@ -102,20 +110,52 @@ def freshness(last_modified: str) -> float:
         return 1.0
 
 
-def score_candidate(c: Candidate) -> Candidate:
+def rule_score(c: Candidate) -> float:
+    """The original hand-weighted score (kept as the fallback and as the baseline for evaluation)."""
     prior = SOURCE_PRIOR.get(c.source, 0.3)
-    c.score = round(40 * c.text_sim + 20 * c.title_sim + 15 * (1 if c.same_site else 0)
-                    + 15 * prior + 10 * c.fresh, 1)
+    return round(40 * c.text_sim + 20 * c.title_sim + 15 * (1 if c.same_site else 0)
+                 + 15 * prior + 10 * c.fresh, 1)
+
+
+def rule_certain(c: Candidate) -> bool:
+    if c.source == "local_file":
+        return c.title_sim >= 0.99
+    return (c.source in ("permanent_redirect", "url_variant") and c.same_site
+            and c.text_sim >= 0.9 and c.title_sim >= 0.9)
+
+
+def score_with_model(c: Candidate, verifier) -> Candidate:
+    """Decision from the trained verifier's probability (thresholds chosen on validation data).
+    AUTO needs the model above its auto threshold, or the old rules certain AND the model not objecting."""
+    certain = rule_certain(c)
+    c.score = round(100 * c.model_prob, 1)
+    if c.veto:
+        c.score, c.bucket = 0.0, "MANUAL"
+        c.reasons.append(f"Rejected: {c.veto}")
+        return c
+    c.reasons.append(f"Trained verifier: {c.model_prob:.0%} likely to be the same content as the original")
+    if c.source != "wayback" and c.same_site and (
+            c.model_prob >= verifier.auto_threshold or (certain and c.model_prob >= verifier.suggest_threshold)):
+        c.bucket = "AUTO"
+        c.reasons.append("Above the auto-fix threshold, on the same site" if c.model_prob >= verifier.auto_threshold
+                         else "Rule-certain match and the trained verifier agrees")
+    elif c.model_prob >= verifier.suggest_threshold:
+        c.bucket = "SUGGEST"
+        c.reasons.append("Good match, needs a person to approve")
+    else:
+        c.bucket = "MANUAL"
+        c.reasons.append("Match too weak to suggest")
+    return c
+
+
+def score_candidate(c: Candidate) -> Candidate:
+    c.score = rule_score(c)
     if c.veto:
         c.score = 0.0
         c.bucket = "MANUAL"
         c.reasons.append(f"Rejected: {c.veto}")
         return c
-    certain = (c.source in ("permanent_redirect", "url_variant") and c.same_site
-               and c.text_sim >= 0.9 and c.title_sim >= 0.9)
-    if c.source == "local_file" and c.title_sim >= 0.99:
-        certain = True
-    if certain:
+    if rule_certain(c):
         c.bucket = "AUTO"
         c.reasons.append("Rule-certain: same site and content matches the original almost exactly")
     elif c.score >= 60:
@@ -141,7 +181,8 @@ def verify_web(ck: Checker, url: str, source: str, original: str, arch: dict, do
     if arch.get("ok"):
         c.title_sim = title_sim(arch["title"], f.title)
         c.text_sim = text_sim(arch["text"], f.text)
-        c.reasons.append(f"Compared with archived copy from {fmt_ts(arch['timestamp'])}")
+        what = "our own saved copy" if arch.get("origin") == "local" else "the archived copy"
+        c.reasons.append(f"Compared with {what} from {fmt_ts(arch['timestamp'])}")
     else:
         c.reasons.append("No archived copy to compare with, so content cannot be proven")
     return score_candidate(c)
@@ -154,8 +195,13 @@ def fmt_ts(ts: str) -> str:
         return ts
 
 
-def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, emit=lambda *a, **k: None) -> list[Candidate]:
-    """Return candidates sorted best-first for one broken / wrong-place link."""
+def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, emit=lambda *a, **k: None,
+              context: dict | None = None, index=None, search_k: int = 5) -> list[Candidate]:
+    """Return candidates sorted best-first for one broken / wrong-place link.
+
+    context: {"anchor", "context", "doc_title"} of one place the link appears (for the search query).
+    index:   a pipeline.index.RepoIndex over the organisation's own pages, or None.
+    """
     cands: list[Candidate] = []
     url = result.url
 
@@ -172,9 +218,10 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
         return sorted(cands, key=lambda c: c.score, reverse=True)
 
     # 1) the reference: archived original
-    arch = ck.wayback(url, doc_date)
+    arch = ck.reference(url, doc_date)
     if arch.get("ok"):
-        emit("archive", {"key": result.key, "timestamp": arch["timestamp"], "title": arch["title"], "url": arch["url"]})
+        emit("archive", {"key": result.key, "timestamp": arch["timestamp"], "title": arch["title"], "url": arch["url"],
+                         "origin": arch.get("origin", "wayback")})
 
     # 2) a permanent redirect that already works -> update to final address
     if result.label == "REDIRECT_OK":
@@ -204,8 +251,46 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
                     if c.bucket == "AUTO":
                         break
 
-    # 4) the archived copy as a safe fallback
-    if arch.get("ok"):
+    # 4) search the organisation's own pages (BM25 + fine-tuned E5)
+    if (index is not None and len(index) and arch.get("ok") and result.label != "REDIRECT_OK"
+            and not any(c.bucket == "AUTO" for c in cands)):
+        ctx = context or {}
+        q = query_text(ctx.get("anchor", ""), ctx.get("context", ""), ctx.get("doc_title", ""))
+        extra = None
+        if arch.get("ok") and index.retriever is not None:
+            extra = index.retriever.encode_passages([page_text(arch["title"], arch["text"])])[0]
+        if q or extra is not None:
+            tried = {url, result.final_url} | {c.url for c in cands}
+            hits = index.search(q or arch.get("title", ""), k=search_k, exclude=tried, extra_query_vec=extra)
+            for rank, h in enumerate(hits, start=1):
+                emit("try", {"key": result.key, "url": h["url"], "via": "search"})
+                c = verify_web(ck, h["url"], "repo_search", url, arch, doc_date)
+                c.search_rank = rank
+                c.reasons.insert(0, f"Search result #{rank} for the link's text and surrounding sentence")
+                # without a saved original nothing can prove a search hit is right, so it is not offered
+                if c.status_label in ("OK", "REDIRECT_OK") and not c.veto and arch.get("ok"):
+                    cands.append(c)
+
+    # 5) trained verifier: re-score live candidates against the reference copy
+    verifier = getattr(getattr(ck, "models", None), "verifier", None)
+    live = [c for c in cands if c.source not in ("local_file", "wayback") and not c.veto]
+    if verifier is not None and arch.get("ok") and live:
+        pages = []
+        for c in live:
+            f = ck.fetch(c.url)
+            pages.append((f.title, f.text))
+        for c, p in zip(live, verifier.prob_same((arch["title"], arch["text"]), pages)):
+            c.model_prob = round(p, 4)
+            c.reasons = [r for r in c.reasons if not r.startswith(("Rule-certain", "Good match", "Match too weak"))]
+            score_with_model(c, verifier)
+            if c.source == "url_variant" and any("Temporary redirect" in r for r in c.reasons) and c.bucket == "AUTO":
+                c.bucket = "SUGGEST"
+
+    # 6) the archived copy as a safe fallback (only a real public archive gives a usable address)
+    if arch.get("origin") == "local" and ck.outside_allowed(url) and not any(c.bucket == "AUTO" for c in cands):
+        wb = ck.wayback(url, doc_date)
+        arch = dict(wb, origin="wayback") if wb.get("ok") else arch
+    if arch.get("ok") and arch.get("origin", "wayback") == "wayback":
         c = Candidate(url=arch["url"], source="wayback", source_name=SOURCE_NAME["wayback"],
                       status_label="OK", status_name="Archived", title=arch["title"],
                       title_sim=1.0, text_sim=1.0, same_site=False)
@@ -216,10 +301,12 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
         c.reasons.append("Archived pages are never auto-applied")
         cands.append(c)
 
-    # best first; live pages beat the archive when they are good enough
+    # best first: decision level, then a working page before the archive copy, then score.
+    # (rule scores and model probabilities are on different scales, so the score only breaks ties)
+    level = {"AUTO": 2, "SUGGEST": 1, "MANUAL": 0}
+
     def rank(c: Candidate):
-        live_bonus = 5 if c.source != "wayback" and c.bucket in ("AUTO", "SUGGEST") else 0
-        return c.score + live_bonus
+        return (level.get(c.bucket, 0), c.source != "wayback", c.score)
     return sorted(cands, key=rank, reverse=True)
 
 

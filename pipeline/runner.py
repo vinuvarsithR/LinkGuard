@@ -63,6 +63,10 @@ class Run:
         t0 = time.time()
 
         # 1. extract
+        models = self.checker.models
+        st["setup"] = {"models": models.status if models else {}, "private": self.checker.private,
+                       "snapshots": self.checker.snapshots.count() if self.checker.snapshots is not None else 0}
+        self.emit("setup", st["setup"])
         self.emit("stage", {"stage": "extract", "status": "running"})
         doc_dates = {}
         for doc in crawl(self.folder):
@@ -100,6 +104,20 @@ class Run:
             groups[r["group"]] = groups.get(r["group"], 0) + 1
         self.emit("stage", {"stage": "detect", "status": "done", "groups": groups})
 
+        # search index over our own saved pages (BM25 + E5 if the retriever model is on)
+        index = None
+        snaps = self.checker.snapshots
+        if snaps is not None and snaps.count():
+            try:
+                from .index import RepoIndex
+                models = self.checker.models
+                index = RepoIndex(snaps.all_pages(), retriever=models.retriever if models else None,
+                                  cache_dir=self.dir.parent.parent / "index_cache")
+                self.emit("index", {"pages": len(index), "e5": index.emb is not None})
+            except ImportError:
+                index = None
+        doc_titles = {d["path"]: d.get("title") or d["name"] for d in st["documents"]}
+
         # 3+4. replace + verify
         todo = [r for r in st["results"].values()
                 if r["group"] in ("broken", "wrong") or r["label"] == "REDIRECT_OK"]
@@ -112,7 +130,11 @@ class Run:
         def fix_one(r):
             cr = CheckResult(**r)
             self.emit("searching", {"key": r["key"]})
-            cands = remediate(self.checker, cr, doc_dates.get(r["key"], ""), self.folder, emit=self.emit)
+            o = uniq.get(r["key"], {})
+            ctx = {"anchor": o.get("anchor_text", ""), "context": o.get("context", ""),
+                   "doc_title": doc_titles.get(o.get("doc_path", ""), "")}
+            cands = remediate(self.checker, cr, doc_dates.get(r["key"], ""), self.folder, emit=self.emit,
+                              context=ctx, index=index)
             return r["key"], [c.to_dict() for c in cands]
 
         with ThreadPoolExecutor(self.workers) as ex:
@@ -132,7 +154,8 @@ class Run:
         self.emit("stage", {"stage": "review", "status": "waiting"})
         st["summary"] = {"documents": len(st["documents"]), "links": len(st["occurrences"]),
                          "unique": len(uniq), "groups": groups, "buckets": buckets,
-                         "seconds": round(time.time() - t0, 1)}
+                         "seconds": round(time.time() - t0, 1), "search_pages": len(index) if index else 0,
+                         **st["setup"]}
         write_report(self.dir, st)
         self.emit("summary", st["summary"])
 
