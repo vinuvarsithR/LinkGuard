@@ -178,6 +178,8 @@ main{padding:24px 28px 60px;max-width:1500px;margin:0 auto}
 .toast.show{transform:translate(-50%,0);opacity:1}
 .legend{display:flex;gap:16px;color:var(--ink3);font-size:12px;margin:-10px 0 18px 4px}
 .legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--c)}
+.privbox{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2,#9aa4b2);cursor:pointer;white-space:nowrap}
+.setupchip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.15);color:var(--ink2,#9aa4b2);white-space:nowrap}
 @media (max-width:1100px){.work{grid-template-columns:1fr}.stats{grid-template-columns:repeat(4,1fr)}.hero{grid-template-columns:1fr}.rv-row{grid-template-columns:28px 1fr 24px 1fr}.rv-row>:nth-child(n+5){display:none}}
 </style>
 </head>
@@ -187,6 +189,8 @@ main{padding:24px 28px 60px;max-width:1500px;margin:0 auto}
   <div class="spacer"></div>
   <div class="seg" id="mode"><button data-m="demo" class="on">Demo sites</button><button data-m="live">Live web</button></div>
   <div class="folder" id="folderBox"><input id="folder" placeholder="D:\Link rot\docs" spellcheck="false"></div>
+  <label class="privbox" title="Private mode: nothing is sent to archive.org or any outside service"><input type="checkbox" id="private"> Private</label>
+  <span class="setupchip" id="setupChip" title="Trained models loaded by the app">Models: …</span>
   <button class="btn primary" id="runBtn">Run scan</button>
 </header>
 
@@ -194,7 +198,7 @@ main{padding:24px 28px 60px;max-width:1500px;margin:0 auto}
   <section class="hero">
     <div>
       <h1>Find the links that<br><em>look fine but aren't.</em></h1>
-      <p>LinkGuard scans a folder of PDF and Word files, checks every link, and catches pages that open but lead to the wrong place. Each replacement is checked against an archived copy of the original page before anyone approves it.</p>
+      <p>LinkGuard scans a folder of PDF and Word files, checks every link, and catches pages that open but lead to the wrong place. Each replacement is checked against a saved copy of the original page (LinkGuard's own copy, or an archived one) before anyone approves it.</p>
       <div class="cta"><button class="btn primary" id="heroRun">Run the demo scan</button><span style="color:var(--ink3);font-size:13px">Built-in test website, works offline</span></div>
     </div>
     <div class="drop" id="drop">
@@ -286,10 +290,19 @@ async function upload(files){
 $('#heroRun').onclick = () => { mode='demo'; $$('#mode button').forEach(x => x.classList.toggle('on', x.dataset.m==='demo')); $('#folderBox').classList.remove('show'); start(); };
 $('#runBtn').onclick = start;
 
+// ---------- setup (which trained models are on)
+function showSetup(d){
+  const st = d.models || {}; const names = Object.keys(st); const on = names.filter(k => String(st[k]).startsWith('on'));
+  $('#setupChip').textContent = names.length ? `Models: ${on.length}/${names.length} on` : 'Models: off (rules only)';
+  $('#setupChip').title = names.map(k => `${k}: ${st[k]}`).join('\n') || 'No trained models loaded';
+  if(d.private !== undefined) $('#private').checked = !!d.private;
+}
+fetch('/api/setup').then(r => r.json()).then(showSetup).catch(() => {});
+
 // ---------- run
 async function start(){
   const body = {mode};
-  if(mode === 'live'){ body.folder = $('#folder').value.trim() || uploadFolder; if(!body.folder){ toast('Enter a folder path or drop files first'); return; } }
+  if(mode === 'live'){ body.folder = $('#folder').value.trim() || uploadFolder; if(!body.folder){ toast('Enter a folder path or drop files first'); return; } body.private = $('#private').checked; }
   $('#runBtn').disabled = true;
   const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if(!r.ok){ toast((await r.json()).detail || 'Could not start'); $('#runBtn').disabled = false; return; }
@@ -338,6 +351,8 @@ function handle(e){
       else if(s==='review' && d.status==='done') setStage(s,'done','approved by reviewer');
       else setStage(s, d.status==='done'?'done':'running');
       break; }
+    case 'setup': showSetup(d); break;
+    case 'index': toast(`Searching ${d.pages} of your saved pages${d.e5 ? ' with the trained search model' : ''}`); break;
     case 'document': inc('docs'); break;
     case 'link': addLink(d); break;
     case 'checked': setResult(d); break;
@@ -412,9 +427,11 @@ function renderDetail(k){
   }
   // 3 archive
   if(arch && arch.timestamp){
-    h += `<li class="step info"><div class="b"></div><h4>3 · Original page recovered from the archive</h4><p>Saved ${fmtTs(arch.timestamp)} · <a href="${esc(arch.url)}" target="_blank">open archived copy</a></p><div class="quote">“${esc(arch.title)}”</div></li>`;
+    h += arch.origin === 'local'
+      ? `<li class="step info"><div class="b"></div><h4>3 · Original page from LinkGuard's own saved copy</h4><p>Saved ${fmtTs(arch.timestamp)} on this machine; nothing was sent outside</p><div class="quote">“${esc(arch.title)}”</div></li>`
+      : `<li class="step info"><div class="b"></div><h4>3 · Original page recovered from the archive</h4><p>Saved ${fmtTs(arch.timestamp)} · <a href="${esc(arch.url)}" target="_blank">open archived copy</a></p><div class="quote">“${esc(arch.title)}”</div></li>`;
   } else if(rem){
-    h += `<li class="step"><div class="b"></div><h4>3 · No archived copy</h4><p>Nothing to compare against, so no replacement can be proven. A person decides.</p></li>`;
+    h += `<li class="step"><div class="b"></div><h4>3 · No saved copy of the original</h4><p>Nothing to compare against, so no replacement can be proven. A person decides.</p></li>`;
   }
   // 4 candidates
   if(rem){
