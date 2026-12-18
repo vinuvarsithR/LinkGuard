@@ -1,0 +1,11 @@
+# One start URL per line. Each site acts as one "organisation's document repository".
+# Pick 10-15 public sites that look like a company intranet: many pages, many internal links,
+# documentation / policies / handbooks / course pages. Check each site's robots.txt and terms first.
+# Splits are made per site, so more sites = a more honest test.
+#
+# Examples of the KIND of site that works (choose your own and confirm they allow crawling):
+#   a university department site, a government department's guidance pages,
+#   an open-source project's documentation, a public company's support / help centre.
+#
+# https://example.edu/department/
+# https://docs.example.org/
