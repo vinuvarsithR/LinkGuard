@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# LinkGuard: run outputs, collected data, trained models, local settings
+workspace/
+data/
+models/
+labels/*.csv
+settings.json
+Claude outputs/
