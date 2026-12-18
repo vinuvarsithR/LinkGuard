@@ -14,13 +14,50 @@ from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from pipeline.runner import Run
+from pipeline.snapshots import SnapshotStore
+from pipeline.models import Models
 
 ROOT = Path(__file__).parent
 WORK = ROOT / "workspace"
 RUNS = WORK / "runs"
 UPLOADS = WORK / "uploads"
 DEMO_DOCS = ROOT / "demo_docs"
+MODELS_DIR = ROOT / "models"
+SETTINGS_FILE = ROOT / "settings.json"
 PORT = 8000
+
+
+def load_settings() -> dict:
+    """settings.json (optional): {"private": true, "internal_domains": ["corp.example.com"], "use_models": true}"""
+    s = {"private": False, "internal_domains": [], "use_models": True}
+    if SETTINGS_FILE.exists():
+        try:
+            s.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
+        except Exception as e:
+            print("settings.json ignored:", e)
+    return s
+
+
+SETTINGS = load_settings()
+_models: Models | None = None
+_stores: dict[str, SnapshotStore] = {}
+
+
+def get_models() -> Models | None:
+    global _models
+    if not SETTINGS.get("use_models", True):
+        return None
+    if _models is None:
+        _models = Models(MODELS_DIR)
+        for k, v in _models.status.items():
+            print(f"model {k}: {v}")
+    return _models
+
+
+def get_store(name: str) -> SnapshotStore:
+    if name not in _stores:
+        _stores[name] = SnapshotStore(WORK / f"{name}.db")
+    return _stores[name]
 
 app = FastAPI(title="LinkGuard", docs_url=None, redoc_url=None)
 runs: dict[str, Run] = {}
@@ -39,6 +76,19 @@ def startup():
     time.sleep(0.5)
     import make_samples
     make_samples.main()
+    # demo: index the fake site's own pages so "search your own pages" has something to find
+    try:
+        from pipeline.seed_snapshots import seed
+        seed(["http://localhost:8765/"], get_store("demo_snapshots"), max_pages=50, delay=0, quiet=True)
+    except Exception as e:
+        print("demo seeding skipped:", e)
+
+
+@app.get("/api/setup")
+def setup():
+    m = get_models()
+    return {"models": m.status if m else {"all": "off (use_models is false in settings.json)"},
+            "private": SETTINGS["private"], "snapshots": get_store("snapshots").count()}
 
 
 @app.post("/api/upload")
@@ -66,12 +116,15 @@ async def start_run(req: Request):
     if mode == "demo":
         folder = DEMO_DOCS
         kw = dict(wayback_base="http://localhost:8765", wayback_web="http://localhost:8765",
-                  timeout_read=3.0, retries=0)
+                  timeout_read=3.0, retries=0, snapshots=get_store("demo_snapshots"))
     else:
         folder = Path(body.get("folder") or "").expanduser()
         if not folder.exists() or not folder.is_dir():
             raise HTTPException(400, f"Folder not found: {folder}")
-        kw = dict(timeout_read=12.0, retries=1)
+        private = bool(body.get("private", SETTINGS["private"]))
+        kw = dict(timeout_read=12.0, retries=1, snapshots=get_store("snapshots"), private=private,
+                  internal_domains=tuple(SETTINGS.get("internal_domains", [])))
+    kw["models"] = get_models()
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run = Run(run_id, folder, RUNS, kw)
     runs[run_id] = run

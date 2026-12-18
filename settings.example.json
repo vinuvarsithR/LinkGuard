@@ -1,0 +1,5 @@
+{
+  "private": false,
+  "internal_domains": ["corp.example.com", "intranet.example.com"],
+  "use_models": true
+}

@@ -51,6 +51,15 @@ PORTAL = ("Example Learning Portal", "Welcome to the learning portal. Browse cou
 SECTION = ("IEEE Software Magazine", "IEEE Software magazine home. Current issue, past issues, columns and "
            "calls for papers.")
 
+# CS101 moved to a new address with no redirect: only a search of the site's own pages finds it
+CS101_NEW = ("CS101 Introduction to Computing - Academics",
+             "Course outline for CS101 Introduction to Computing. Lecture handouts, assignments, quizzes and the "
+             "grading policy for this semester. Topics include number systems, computer hardware, operating "
+             "systems, networks, the internet and the web, HTML basics and a first introduction to programming.")
+CS102 = ("CS102 Programming Fundamentals - Academics",
+         "Course outline for CS102 Programming Fundamentals. Variables, loops, functions, arrays and debugging, "
+         "with weekly lab exercises and a final programming project.")
+
 ARCHIVE = {   # original URL -> (timestamp, (title, text))
     f"{BASE}/old/html-tables.html": ("20090314101500", TABLES),
     f"{BASE}/guide/intro": ("20100602080000", GUIDE),
@@ -73,7 +82,22 @@ def page(title, text, extra=""):
 
 @app.get("/")
 async def home():
-    return page(*PORTAL)
+    links = "".join(f"<li><a href='{u}'>{t}</a></li>" for u, t in [
+        ("/academics/cs101-introduction-to-computing", "CS101 Introduction to Computing"),
+        ("/academics/cs102-programming-fundamentals", "CS102 Programming Fundamentals"),
+        ("/tutorials/html-tables", "HTML tables tutorial"), ("/guide/intro/", "Getting started guide"),
+        ("/ieee/software/", "IEEE Software")])
+    return page(PORTAL[0], PORTAL[1] + f"<ul>{links}</ul>")
+
+
+@app.get("/academics/cs101-introduction-to-computing")
+async def cs101_new():
+    return page(*CS101_NEW)
+
+
+@app.get("/academics/cs102-programming-fundamentals")
+async def cs102():
+    return page(*CS102)
 
 
 @app.get("/tutorials/html-tables")

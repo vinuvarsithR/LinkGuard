@@ -1,0 +1,6 @@
+# Extra libraries for the trained models (CPU is enough to RUN them; training is done on Colab).
+# On Windows, install the CPU build of PyTorch first:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.2
+transformers>=4.40
+sentence-transformers>=3.0
