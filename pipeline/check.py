@@ -1,0 +1,397 @@
+"""Part 2: check each unique URL and give it one status label (rules only)."""
+from __future__ import annotations
+
+import random
+import re
+import socket
+import string
+import threading
+import time
+from dataclasses import dataclass, field, asdict
+from difflib import SequenceMatcher
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit, quote, unquote
+
+import httpx
+from bs4 import BeautifulSoup
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+UA = "LinkRotChecker/1.0 (final-year project; document link audit)"
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+MAX_BYTES = 400_000
+
+# label -> (plain-English name, group)  group: ok / broken / wrong / unknown
+LABELS = {
+    "OK": ("Working", "ok"),
+    "REDIRECT_OK": ("Moved, still correct", "ok"),
+    "INVALID_URL": ("Invalid address", "broken"),
+    "DNS_FAILURE": ("Site no longer exists", "broken"),
+    "CONNECTION_FAILURE": ("Site not responding", "broken"),
+    "TIMEOUT": ("Timed out", "broken"),
+    "SSL_ERROR": ("Security certificate error", "broken"),
+    "HARD_BROKEN": ("Page gone (404/410)", "broken"),
+    "SERVER_ERROR": ("Server error", "broken"),
+    "LOCAL_MISSING": ("Local file missing", "broken"),
+    "BLOCKED": ("Blocked / can't verify", "unknown"),
+    "PARKED": ("Parked / for-sale domain", "wrong"),
+    "REDIRECT_HOMEPAGE": ("Sent to homepage", "wrong"),
+    "REDIRECT_SECTION": ("Sent to a general section", "wrong"),
+    "OFF_TOPIC": ("Domain changed, off-topic", "wrong"),
+    "SOFT_404": ("Fake page ('not found' shown as OK)", "wrong"),
+    "NOT_CHECKED": ("Not checkable (mailto etc.)", "unknown"),
+}
+
+NOT_FOUND_WORDS = re.compile(
+    r"(page not found|404 not found|error 404|\b404\b.*not found|page (?:you requested )?(?:could not|cannot|can't) be found|"
+    r"no longer available|doesn't exist|does not exist|nothing was found|page you are looking for)", re.I)
+PARKED_WORDS = re.compile(
+    r"(this domain (?:name )?(?:is|may be) for sale|buy this domain|domain (?:is )?for sale|"
+    r"domain parking|parked (?:free|domain)|hugedomains|\bsedo\b|afternic|dan\.com|bodis|parkingcrew)", re.I)
+CAPTCHA_WORDS = re.compile(r"(captcha|cf-chl|are you a robot|verify you are human|access denied|attention required)", re.I)
+OFFTOPIC_WORDS = re.compile(r"(casino|slot gacor|\bslots?\b|poker|betting|judi|togel|viagra|cialis|porn|xxx)", re.I)
+
+
+@dataclass
+class Fetch:
+    url: str
+    final_url: str = ""
+    status: int = 0
+    chain: list = field(default_factory=list)   # [(status, url), ...]
+    error: str = ""
+    title: str = ""
+    text: str = ""
+    content_type: str = ""
+    elapsed: float = 0.0
+    last_modified: str = ""
+
+
+@dataclass
+class CheckResult:
+    key: str
+    url: str
+    label: str
+    name: str
+    group: str
+    rule: str
+    confidence: str
+    final_url: str = ""
+    status: int = 0
+    chain: list = field(default_factory=list)
+    title: str = ""
+    archive: dict = field(default_factory=dict)   # {url, timestamp, title, title_sim, text_sim}
+    probe: dict = field(default_factory=dict)
+    elapsed: float = 0.0
+
+    def to_dict(self):
+        return asdict(self)
+
+
+# ---------------------------------------------------------------- text utils
+
+def html_title_text(body: str, ctype: str) -> tuple[str, str]:
+    if "html" not in ctype and not body.lstrip().startswith("<"):
+        return "", body[:20000]
+    soup = BeautifulSoup(body, "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    for t in soup(["script", "style", "noscript"]):
+        t.decompose()
+    text = re.sub(r"\s+", " ", soup.get_text(" ")).strip()
+    return title, text[:20000]
+
+
+def title_sim(a: str, b: str) -> float:
+    a, b = (a or "").lower().strip(), (b or "").lower().strip()
+    if not a or not b:
+        return 0.0
+    return round(SequenceMatcher(None, a, b).ratio(), 3)
+
+
+def text_sim(a: str, b: str) -> float:
+    """TF-IDF cosine between two texts (classical term weighting, no trained model)."""
+    if not a or not b or len(a) < 20 or len(b) < 20:
+        return 0.0
+    try:
+        m = TfidfVectorizer(stop_words="english").fit_transform([a, b])
+        return round(float(cosine_similarity(m[0], m[1])[0][0]), 3)
+    except ValueError:
+        return 0.0
+
+
+def shingles(t: str, k: int = 5) -> set:
+    w = re.findall(r"\w+", (t or "").lower())
+    return {" ".join(w[i:i + k]) for i in range(max(0, len(w) - k + 1))}
+
+
+def jaccard(a: str, b: str) -> float:
+    sa, sb = shingles(a), shingles(b)
+    if not sa or not sb:
+        return 1.0 if (a or "").strip() == (b or "").strip() else 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def host_of(u: str) -> str:
+    try:
+        return (urlsplit(u).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def reg_domain(u: str) -> str:
+    h = host_of(u)
+    if re.match(r"^\d+\.\d+\.\d+\.\d+$", h) or "." not in h:
+        return h
+    parts = h.split(".")
+    # small heuristic for 2-level suffixes like co.uk / edu.pk / ac.in
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in {"co", "ac", "edu", "gov", "org", "com", "net"}:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def path_of(u: str) -> str:
+    try:
+        return urlsplit(u).path or "/"
+    except ValueError:
+        return "/"
+
+
+def is_root_path(p: str) -> bool:
+    p = p.rstrip("/").lower()
+    return p in ("", "/index.html", "/index.htm", "/index.php", "/default.aspx", "/home", "/en", "/en-us")
+
+
+# ---------------------------------------------------------------- fetching
+
+class Checker:
+    def __init__(self, timeout_read=10.0, retries=1, wayback_base="https://archive.org",
+                 wayback_web="https://web.archive.org", per_host=2, use_wayback=True):
+        self.timeout = httpx.Timeout(connect=5.0, read=timeout_read, write=5.0, pool=30.0)
+        self.retries = retries
+        self.wayback_base = wayback_base.rstrip("/")
+        self.wayback_web = wayback_web.rstrip("/")
+        self.use_wayback = use_wayback
+        self.per_host = per_host
+        self._host_locks: dict[str, threading.Semaphore] = {}
+        self._lock = threading.Lock()
+        self._cache: dict[str, Fetch] = {}
+        self._wb_cache: dict[str, dict] = {}
+        self._dead_hosts: dict[str, str] = {}   # host -> error, so a dead site is only waited on once
+        self.client = httpx.Client(headers={"User-Agent": UA, "Accept": "*/*"},
+                                   timeout=self.timeout, follow_redirects=False, verify=True)
+
+    def _sem(self, host):
+        with self._lock:
+            if host not in self._host_locks:
+                n = 4 if "archive.org" in host else self.per_host
+                self._host_locks[host] = threading.Semaphore(n)
+            return self._host_locks[host]
+
+    def fetch(self, url: str, ua: str | None = None, max_hops: int = 15) -> Fetch:
+        ck = (url, ua)
+        if ck in self._cache:
+            return self._cache[ck]
+        f = Fetch(url=url)
+        try:
+            sp = urlsplit(url)
+            host = f"{sp.scheme}://{sp.netloc}".lower()
+        except ValueError:
+            host = url
+        if host in self._dead_hosts:
+            f.error = self._dead_hosts[host]
+            self._cache[ck] = f
+            return f
+        t0 = time.time()
+        attempt = 0
+        while True:
+            try:
+                f = self._fetch_once(url, ua, max_hops)
+            except Exception as e:  # classified below
+                f = Fetch(url=url, error=type(e).__name__ + ": " + str(e)[:200])
+            transient = (f.error and ("Timeout" in f.error or "Connect" in f.error and "Name" not in f.error)) \
+                or f.status in (429, 502, 503, 504)
+            if transient and attempt < self.retries:
+                attempt += 1
+                time.sleep(1.0 * attempt)
+                continue
+            break
+        f.elapsed = round(time.time() - t0, 2)
+        dns = any(x in f.error for x in ("Name or service", "getaddrinfo", "nodename", "11001", "No address", "Temporary failure"))
+        if f.error and ("ConnectTimeout" in f.error or ("ConnectError" in f.error and dns)):
+            self._dead_hosts[host] = f.error
+        self._cache[ck] = f
+        return f
+
+    def _fetch_once(self, url, ua, max_hops):
+        f = Fetch(url=url)
+        cur = url
+        headers = {"User-Agent": ua} if ua else {}
+        for _ in range(max_hops):
+            host = host_of(cur)
+            with self._sem(host):
+                with self.client.stream("GET", cur, headers=headers) as r:
+                    f.chain.append([r.status_code, cur])
+                    if r.is_redirect and r.headers.get("location"):
+                        cur = str(r.url.join(r.headers["location"]))
+                        continue
+                    f.status = r.status_code
+                    f.final_url = str(r.url)
+                    f.content_type = r.headers.get("content-type", "")
+                    f.last_modified = r.headers.get("last-modified", "")
+                    buf = b""
+                    for chunk in r.iter_bytes():
+                        buf += chunk
+                        if len(buf) > MAX_BYTES:
+                            break
+                    body = buf.decode(r.encoding or "utf-8", errors="replace")
+                    f.title, f.text = html_title_text(body, f.content_type)
+                    return f
+        f.error = "TooManyRedirects"
+        f.final_url = cur
+        return f
+
+    # ------------------------------------------------------------ wayback
+
+    def wayback(self, url: str, timestamp: str = "") -> dict:
+        """Closest archived copy (Wayback Availability API) + its title/text."""
+        if not self.use_wayback:
+            return {}
+        ck = url + "|" + timestamp
+        if ck in self._wb_cache:
+            return self._wb_cache[ck]
+        out = {}
+        try:
+            r = self.client.get(f"{self.wayback_base}/wayback/available",
+                                params={"url": url, "timestamp": timestamp or "2010"}, timeout=20)
+            snap = (r.json().get("archived_snapshots") or {}).get("closest") or {}
+            if snap.get("available") and str(snap.get("status", "200")).startswith("2"):
+                ts = snap["timestamp"]
+                raw = f"{self.wayback_web}/web/{ts}id_/{url}"
+                page = self.fetch(raw)
+                out = {"url": snap["url"], "raw_url": raw, "timestamp": ts,
+                       "title": page.title, "text": page.text, "ok": page.status == 200}
+        except Exception as e:
+            out = {"error": type(e).__name__}
+        self._wb_cache[ck] = out
+        return out
+
+    # ------------------------------------------------------------ soft-404 probe
+
+    def probe(self, url: str) -> Fetch:
+        """Bar-Yossef et al. (WWW 2004): request a random page in the same directory."""
+        p = urlsplit(url)
+        base = p.path.rsplit("/", 1)[0] + "/"
+        rnd = "".join(random.choices(string.ascii_lowercase, k=25))
+        return self.fetch(urlunsplit((p.scheme, p.netloc, base + rnd, "", "")))
+
+
+# ---------------------------------------------------------------- classify
+
+def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc_date: str = "",
+             light: bool = False) -> CheckResult:
+    """light=True (used for replacement candidates): skip the random-URL probe and archive lookup."""
+    def res(label, rule, conf, f: Fetch | None = None, **kw):
+        name, group = LABELS[label]
+        r = CheckResult(key=key, url=url, label=label, name=name, group=group, rule=rule, confidence=conf)
+        if f:
+            r.final_url, r.status, r.chain, r.title, r.elapsed = f.final_url, f.status, f.chain, f.title, f.elapsed
+        for k, v in kw.items():
+            setattr(r, k, v)
+        return r
+
+    if ltype in ("mailto", "internal", "other"):
+        return res("NOT_CHECKED", f"{ltype} link: recorded, not fetched", "n/a")
+    if ltype == "local_file":
+        p = unquote(url.replace("file:///", "").replace("file://", ""))
+        target = Path(p) if Path(p).is_absolute() else Path(doc_dir) / p
+        if target.exists():
+            return res("OK", f"local file exists: {target.name}", "high")
+        return res("LOCAL_MISSING", f"local file not found: {p}", "high")
+
+    sp = urlsplit(url)
+    if not sp.scheme or not sp.hostname or " " in url:
+        return res("INVALID_URL", "address cannot be parsed or has no host", "high")
+
+    f = ck.fetch(url)
+    err = f.error
+    if err:
+        if "ConnectError" in err and ("Name or service" in err or "getaddrinfo" in err or "nodename" in err
+                                      or "No address" in err or "11001" in err or "Temporary failure" in err):
+            return res("DNS_FAILURE", "domain name does not resolve", "high", f)
+        if "Timeout" in err:
+            return res("TIMEOUT", "no response within the time limit (after retry)", "medium", f)
+        if "SSL" in err or "CERTIFICATE" in err.upper():
+            return res("SSL_ERROR", "security certificate or handshake failed", "medium", f)
+        if "TooManyRedirects" in err:
+            return res("HARD_BROKEN", "redirect loop / too many redirects", "high", f)
+        try:
+            socket.getaddrinfo(sp.hostname, None)
+        except OSError:
+            return res("DNS_FAILURE", "domain name does not resolve", "high", f)
+        return res("CONNECTION_FAILURE", f"connection failed ({err.split(':')[0]})", "medium", f)
+
+    body_probe = (f.title + " " + f.text[:3000])
+    if f.status in (404, 410):
+        return res("HARD_BROKEN", f"server returned {f.status}", "high", f)
+    if f.status in (401, 403, 429, 451) or CAPTCHA_WORDS.search(body_probe[:1500]):
+        f2 = ck.fetch(url, ua=BROWSER_UA)
+        if f2.status == 200 and not CAPTCHA_WORDS.search((f2.title + f2.text[:1500])):
+            f = f2  # a browser-like visit works: continue with that result
+        else:
+            return res("BLOCKED", f"site refused automated check (HTTP {f.status}); needs a person", "unknown", f)
+    if f.status >= 500:
+        return res("SERVER_ERROR", f"server error {f.status}", "medium", f)
+    if not (200 <= f.status < 300):
+        return res("HARD_BROKEN", f"unexpected status {f.status}", "medium", f)
+
+    redirected = len(f.chain) > 1
+    orig_path, final_path = path_of(url), path_of(f.final_url)
+    changed_domain = reg_domain(url) != reg_domain(f.final_url)
+
+    if PARKED_WORDS.search(body_probe):
+        return res("PARKED", "page shows domain-for-sale / parking text", "high", f)
+
+    if redirected and not is_root_path(orig_path) and is_root_path(final_path):
+        return res("REDIRECT_HOMEPAGE", f"deep link redirected to the site's front page ({host_of(f.final_url)})", "high", f)
+
+    if redirected and not changed_domain and not is_root_path(final_path):
+        o, n = orig_path.rstrip("/"), final_path.rstrip("/")
+        if n and o.startswith(n + "/") and o != n:
+            return res("REDIRECT_SECTION", "redirected to a parent/section page, not the specific page", "medium", f)
+
+    if NOT_FOUND_WORDS.search(f.title) or (len(f.text) < 2000 and NOT_FOUND_WORDS.search(f.text[:600])):
+        return res("SOFT_404", "page says 'not found' but server reports success", "high", f)
+
+    # random-URL probe (soft-404 test) for non-root pages
+    probe_info = {}
+    if not is_root_path(orig_path) and not light:
+        pr = ck.probe(url)
+        probe_info = {"url": pr.chain[0][1] if pr.chain else "", "status": pr.status}
+        if pr.status == 200 and pr.final_url and (pr.final_url == f.final_url or jaccard(pr.text, f.text) >= 0.9):
+            probe_info["similarity"] = round(jaccard(pr.text, f.text), 3)
+            return res("SOFT_404", "a made-up address on this site returns the same page", "high", f, probe=probe_info)
+        if pr.status == 200:
+            probe_info["similarity"] = round(jaccard(pr.text, f.text), 3)
+
+    # compare with the archived original when the link moved to another domain,
+    # or when there is any redirect (cheap insurance)
+    arch = {}
+    if (redirected or changed_domain) and not light:
+        arch = ck.wayback(url, doc_date)
+        if arch.get("ok"):
+            arch["title_sim"] = title_sim(arch["title"], f.title)
+            arch["text_sim"] = text_sim(arch["text"], f.text)
+    if changed_domain and (OFFTOPIC_WORDS.search(body_probe[:4000]) and not OFFTOPIC_WORDS.search(arch.get("text", "")[:4000])):
+        return res("OFF_TOPIC", f"now on a different domain ({host_of(f.final_url)}) with unrelated content", "high", f,
+                   archive=_slim(arch), probe=probe_info)
+    if changed_domain and arch.get("ok") and arch["title_sim"] < 0.5 and arch["text_sim"] < 0.2:
+        return res("OFF_TOPIC", f"now on a different domain ({host_of(f.final_url)}); does not match the archived page",
+                   "medium", f, archive=_slim(arch), probe=probe_info)
+    if redirected:
+        return res("REDIRECT_OK", f"redirected to {host_of(f.final_url)}{final_path}", "medium", f,
+                   archive=_slim(arch), probe=probe_info)
+    return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
+
+
+def _slim(a: dict) -> dict:
+    return {k: v for k, v in a.items() if k != "text"}
