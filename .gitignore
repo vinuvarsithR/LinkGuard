@@ -233,3 +233,14 @@ Claude outputs/
 
 # generated at startup by make_samples.py
 demo_docs/
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+
+# training outputs and zips
+results/
+/models.zip
+/results.zip
+/datasets.zip
