@@ -287,3 +287,52 @@ def test_bm25_left_out_when_e5_is_loaded():
     hit = idx.search("grading policy", k=1, mode="hybrid")[0]
     assert hit["url"] == "u3" and "bm25" not in hit["ranks"]          # BM25 (which says u1) has weight 0
     assert RepoIndex(pages).search("grading policy", k=1, mode="hybrid")[0]["url"] == "u1"  # no E5: BM25
+
+
+# ---------------------------------------------------------------- sitemap and Wayback-redirect candidates
+
+def _mock_checker(routes):
+    import httpx
+    from pipeline.check import Checker
+
+    def handler(req):
+        key = str(req.url).split("?")[0]
+        if key in routes:
+            st, body, headers = routes[key]
+            return httpx.Response(st, content=body.encode() if isinstance(body, str) else body, headers=headers)
+        return httpx.Response(404, content=b"not found")
+    ck = Checker(retries=0, wayback_base="https://archive.example", wayback_web="https://wb.example")
+    ck.client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    return ck
+
+
+def test_sitemap_finds_renamed_folder():
+    from pipeline import discover
+    discover._sitemaps.clear()
+    ck = _mock_checker({
+        "https://shop.example/robots.txt": (200, "User-agent: *\nSitemap: https://shop.example/sm-index.xml\n", {}),
+        "https://shop.example/sm-index.xml": (200, "<sitemapindex><sitemap><loc>https://shop.example/sm-blog.xml</loc>"
+                                              "</sitemap><sitemap><loc>https://shop.example/sm-products.xml</loc>"
+                                              "</sitemap></sitemapindex>", {}),
+        "https://shop.example/sm-products.xml": (200, "<urlset><url><loc>https://shop.example/products/the-river-book"
+                                                 "</loc></url><url><loc>https://shop.example/products/other</loc>"
+                                                 "</url></urlset>", {}),
+        "https://shop.example/sm-blog.xml": (200, "<urlset><url><loc>https://shop.example/blog/river</loc></url>"
+                                             "</urlset>", {}),
+    })
+    assert discover.sitemap_candidates(ck, "https://shop.example/product/the-river-book") == \
+        ["https://shop.example/products/the-river-book"]
+    assert discover.sitemap_candidates(ck, "https://shop.example/product/zz") == []      # too short to match
+
+
+def test_archived_redirect_target():
+    from pipeline import discover
+    ck = _mock_checker({
+        "https://wb.example/cdx/search/cdx": (200, '[["timestamp","original","statuscode"],'
+                                              '["20230101000000","http://old.example/guide/","301"]]', {}),
+        "https://wb.example/web/20230101000000id_/http://old.example/guide/":
+            (301, "", {"location": "https://wb.example/web/20230101000000id_/https://new.example/guide/"}),
+    })
+    assert discover.archived_redirects(ck, "http://old.example/guide/") == ["https://new.example/guide/"]
+    ck.private = True
+    assert discover.archived_redirects(ck, "http://old.example/guide/") == []             # never in private mode

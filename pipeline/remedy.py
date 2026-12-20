@@ -23,6 +23,8 @@ SOURCE_PRIOR = {
     "url_variant": 0.8,
     "local_file": 0.8,
     "repo_search": 0.6,
+    "archived_redirect": 0.7,
+    "sitemap": 0.6,
     "wayback": 0.5,
 }
 SOURCE_NAME = {
@@ -30,6 +32,8 @@ SOURCE_NAME = {
     "url_variant": "Small change to the address",
     "local_file": "Same file found elsewhere in the folder",
     "repo_search": "Found by searching your own pages",
+    "archived_redirect": "Where the old address redirected to (Wayback record)",
+    "sitemap": "Found in the site's own sitemap",
     "wayback": "Archived copy (Wayback Machine)",
 }
 VETO_LABELS = {"SOFT_404", "REDIRECT_HOMEPAGE", "PARKED", "OFF_TOPIC", "REDIRECT_SECTION"}
@@ -279,6 +283,23 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
                     cands.append(c)
                     if c.bucket == "AUTO":
                         break
+
+    # 3b) where did it go? the site's own sitemap, and the redirect the Wayback Machine saw (public links only)
+    if result.label not in ("REDIRECT_OK", "PARKED", "OFF_TOPIC") and arch.get("ok") \
+            and not any(c.bucket == "AUTO" for c in cands):
+        from .discover import sitemap_candidates, archived_redirects
+        tried = {url, result.final_url} | {c.url for c in cands}
+        found = [(u, "archived_redirect") for u in archived_redirects(ck, url)]
+        if result.label not in ("DNS_FAILURE", "CONNECTION_FAILURE", "TIMEOUT", "SSL_ERROR"):
+            found += [(u, "sitemap") for u in sitemap_candidates(ck, url)]
+        for u, src in found:
+            if u in tried:
+                continue
+            tried.add(u)
+            emit("try", {"key": result.key, "url": u, "via": src})
+            c = verify_web(ck, u, src, url, arch, doc_date)
+            if c.status_label in ("OK", "REDIRECT_OK") and not c.veto:
+                cands.append(c)
 
     # 4) search the organisation's own pages (BM25 + fine-tuned E5)
     if (index is not None and len(index) and arch.get("ok") and result.label != "REDIRECT_OK"
