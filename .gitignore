@@ -230,3 +230,6 @@ models/
 labels/*.csv
 settings.json
 Claude outputs/
+
+# generated at startup by make_samples.py
+demo_docs/
