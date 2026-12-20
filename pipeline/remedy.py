@@ -146,26 +146,34 @@ def rule_certain(c: Candidate) -> bool:
 
 
 def score_with_model(c: Candidate, verifier) -> Candidate:
-    """Decision from the trained verifier's probability (thresholds chosen on validation data).
-    AUTO needs the model above its auto threshold, or the old rules certain AND the model not objecting."""
+    """Decision when the trained verifier is on: the rules and the verifier must AGREE.
+
+    Why (20 Dec 2026 run, training/analyze_decisions.py, test sites never seen in training):
+      - verifier alone at its validation-chosen auto threshold: 61.5% precision on test (98.2% on validation)
+      - rules alone (rule-certain):                              97.8% precision, 68.9% recall
+      - rule-certain AND verifier >= suggest threshold:          97.8% precision, 67.9% recall
+      - suggestions: rule score >= 60 alone 46.6% precision; with the verifier also agreeing 61.8%
+        (wrong suggestions 593 -> 307, missed correct pages 0 -> 20)
+    So the verifier never auto-fixes on its own; it removes look-alike pages from the suggestions."""
     certain = rule_certain(c)
+    rule = rule_score(c)
     c.score = round(100 * c.model_prob, 1)
     if c.veto:
         c.score, c.bucket = 0.0, "MANUAL"
         c.reasons.append(f"Rejected: {c.veto}")
         return c
-    c.reasons.append(f"Trained verifier: {c.model_prob:.0%} likely to be the same content as the original")
-    if c.source != "wayback" and c.same_site and (
-            c.model_prob >= verifier.auto_threshold or (certain and c.model_prob >= verifier.suggest_threshold)):
+    c.reasons.append(f"Trained verifier: {c.model_prob:.0%} likely to be the same content as the original "
+                     f"(rule score {rule})")
+    agree = c.model_prob >= verifier.suggest_threshold
+    if certain and agree and c.source != "wayback":
         c.bucket = "AUTO"
-        c.reasons.append("Above the auto-fix threshold, on the same site" if c.model_prob >= verifier.auto_threshold
-                         else "Rule-certain match and the trained verifier agrees")
-    elif c.model_prob >= verifier.suggest_threshold:
+        c.reasons.append("Rule-certain match and the trained verifier agrees")
+    elif rule >= 60 and agree:
         c.bucket = "SUGGEST"
-        c.reasons.append("Good match, needs a person to approve")
+        c.reasons.append("Rules and trained verifier both say it matches: needs a person to approve")
     else:
         c.bucket = "MANUAL"
-        c.reasons.append("Match too weak to suggest")
+        c.reasons.append("Rules and verifier do not both support this match")
     return c
 
 

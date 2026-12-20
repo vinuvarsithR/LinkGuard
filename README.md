@@ -83,6 +83,10 @@ Security rule: cloud metadata addresses (169.254.169.254 etc.) are never fetched
 | 2 | Verifier | cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) | "is page B the same content as original A?" | the hand-set 40/20/15/15/10 score |
 | 3 | Page state | MiniLM (`microsoft/MiniLM-L12-H384-uncased`) | ok / not found / parked / login wall | part of the rule list in `check.py` |
 
+**Measured results of the first training run are in [`training/RESULTS.md`](training/RESULTS.md).** In short: the
+fine-tuned retriever is used (test MRR@10 0.925 vs 0.479 for BM25); the verifier is used only when the rules agree
+(it did not hold its validation precision on new sites); the page-state model is off by default.
+
 ## Training (where each step runs)
 | Step | Where | Command |
 |---|---|---|

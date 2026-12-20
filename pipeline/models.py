@@ -95,13 +95,19 @@ class PageState:
 class Models:
     """Holds whichever models could be loaded. `status` explains what is on and why."""
 
-    def __init__(self, models_dir: Path | str | None, use=("retriever", "verifier", "page_state")):
+    # The page-state model is off unless asked for: on the 20 Dec 2026 test sites it scored macro-F1 0.23
+    # against 0.86 for the rules (judged on rule labels; no human labels yet). Turn it on with
+    # "use_page_state": true in settings.json once a retrained model beats the rules on human labels.
+    DEFAULT_USE = ("retriever", "verifier")
+
+    def __init__(self, models_dir: Path | str | None, use=DEFAULT_USE):
         self.retriever = self.verifier = self.page_state = None
         self.status: dict[str, str] = {}
         root = Path(models_dir) if models_dir else None
         for name, cls in (("retriever", Retriever), ("verifier", Verifier), ("page_state", PageState)):
             if name not in use:
-                self.status[name] = "off (not selected)"
+                self.status[name] = ("off (weaker than the rules on test; set use_page_state in settings.json)"
+                                     if name == "page_state" else "off (not selected)")
                 continue
             folder = root / name if root else None
             if folder is None or not folder.exists():

@@ -25,12 +25,19 @@ def tokenize(s: str) -> list[str]:
     return [t for t in TOKEN.findall((s or "").lower()) if t not in STOP]
 
 
-def rrf(rankings: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
+def rrf(rankings: list[list[int]], k: int = 60, weights: list[float] | None = None) -> list[tuple[int, float]]:
     scores: dict[int, float] = {}
-    for ranking in rankings:
+    for i, ranking in enumerate(rankings):
+        w = weights[i] if weights else 1.0
         for rank, doc in enumerate(ranking):
-            scores[doc] = scores.get(doc, 0.0) + 1.0 / (k + rank + 1)
+            scores[doc] = scores.get(doc, 0.0) + w / (k + rank + 1)
     return sorted(scores.items(), key=lambda x: -x[1])
+
+
+# Weight of BM25 in the hybrid when the fine-tuned E5 is loaded. Chosen on the validation sites in the
+# 20 Dec 2026 run (training/analyze_decisions.py): weights 0, 0.1, 0.25, 0.5, 1 were tried and 0 was best
+# (val MRR@10 0.981 vs 0.899 at 1.0; test 0.925 vs 0.824). A retriever's linkguard.json can override it.
+DEFAULT_BM25_WEIGHT = 0.0
 
 
 class RepoIndex:
@@ -43,6 +50,8 @@ class RepoIndex:
         self.full = {p[0]: (p[1] or "", p[2] or "") for p in pages}
         self.bm25 = BM25Okapi([tokenize(t) for t in self.texts]) if pages else None
         self.retriever = retriever
+        self.bm25_weight = float(getattr(retriever, "settings", {}).get("bm25_weight", DEFAULT_BM25_WEIGHT)) \
+            if retriever is not None else 1.0
         self.emb = None
         if retriever is not None and pages:
             self.emb = self._embeddings(cache_dir)
@@ -63,24 +72,27 @@ class RepoIndex:
 
     def search(self, query: str, k: int = 10, mode: str = "hybrid", depth: int = 100,
                exclude: set[str] | None = None, extra_query_vec=None) -> list[dict]:
-        """mode: bm25 | e5 | hybrid. Returns [{url, title, score, ranks}] best first."""
+        """mode: bm25 | e5 | hybrid. Returns [{url, title, score, ranks}] best first.
+        In hybrid mode BM25 counts with weight self.bm25_weight (0 = left out when E5 is available)."""
         if not self.urls:
             return []
         exclude = exclude or set()
-        lists, ranks_by = [], {}
-        if mode in ("bm25", "hybrid") and self.bm25 is not None:
+        lists, ranks_by, weights = [], {}, []
+        use_bm25 = mode == "bm25" or (mode == "hybrid" and (self.emb is None or self.bm25_weight > 0))
+        if use_bm25 and self.bm25 is not None:
             s = self.bm25.get_scores(tokenize(query))
             # rank-bm25 can give negative scores to very common words, so rank by score without a cut-off
             order = [int(i) for i in np.argsort(-s)[:depth]] if np.ptp(s) > 0 else []
             lists.append(order); ranks_by["bm25"] = order
+            weights.append(self.bm25_weight if (mode == "hybrid" and self.emb is not None) else 1.0)
         if mode in ("e5", "hybrid") and self.emb is not None:
             qv = self.retriever.encode_queries([query])[0]
             order = [int(i) for i in np.argsort(-(self.emb @ qv))[:depth]]
-            lists.append(order); ranks_by["e5"] = order
+            lists.append(order); ranks_by["e5"] = order; weights.append(1.0)
             if extra_query_vec is not None:   # e.g. the saved original page itself
                 order2 = [int(i) for i in np.argsort(-(self.emb @ extra_query_vec))[:depth]]
-                lists.append(order2); ranks_by["e5_original"] = order2
-        fused = rrf(lists) if len(lists) > 1 else [(d, 1.0 / (61 + r)) for r, d in enumerate(lists[0])] if lists else []
+                lists.append(order2); ranks_by["e5_original"] = order2; weights.append(1.0)
+        fused = rrf(lists, weights=weights) if len(lists) > 1 else [(d, 1.0 / (61 + r)) for r, d in enumerate(lists[0])] if lists else []
         out = []
         for doc, score in fused:
             if self.urls[doc] in exclude:

@@ -246,3 +246,44 @@ def test_allowed_roots(tmp_path, monkeypatch):
     (tmp_path / "shared" / "hr").mkdir(parents=True)
     assert server.folder_allowed(tmp_path / "shared" / "hr")
     assert not server.folder_allowed(tmp_path)
+
+
+# ---------------------------------------------------------------- decisions chosen from the 20 Dec 2026 results
+
+def test_verifier_never_auto_fixes_alone():
+    from pipeline.remedy import Candidate, score_with_model
+
+    class V:
+        auto_threshold, suggest_threshold = 0.95, 0.835
+
+    weak_rules = Candidate(url="u", source="repo_search", source_name="s", title_sim=0.3, text_sim=0.3,
+                           same_site=True, model_prob=0.99)
+    assert score_with_model(weak_rules, V()).bucket == "MANUAL"        # model sure, rules not: no fix
+    certain = Candidate(url="u", source="url_variant", source_name="s", title_sim=0.95, text_sim=0.95,
+                        same_site=True, model_prob=0.9)
+    assert score_with_model(certain, V()).bucket == "AUTO"             # both agree
+    doubted = Candidate(url="u", source="url_variant", source_name="s", title_sim=0.95, text_sim=0.95,
+                        same_site=True, model_prob=0.5)
+    assert score_with_model(doubted, V()).bucket == "MANUAL"           # rules sure, model not: no fix
+
+
+def test_bm25_left_out_when_e5_is_loaded():
+    import numpy as np
+    from pipeline.index import RepoIndex
+
+    class FakeE5:
+        settings = {}
+        folder = "fake"
+
+        def encode_passages(self, texts):
+            return np.eye(len(texts), dtype="float32")
+
+        def encode_queries(self, texts):
+            return np.array([[0, 0, 1]], dtype="float32")     # E5 says page 3
+
+    pages = [("u1", "grading policy", "grading policy " * 20), ("u2", "x", "other words " * 20),
+             ("u3", "y", "more text " * 20)]
+    idx = RepoIndex(pages, retriever=FakeE5())
+    hit = idx.search("grading policy", k=1, mode="hybrid")[0]
+    assert hit["url"] == "u3" and "bm25" not in hit["ranks"]          # BM25 (which says u1) has weight 0
+    assert RepoIndex(pages).search("grading policy", k=1, mode="hybrid")[0]["url"] == "u1"  # no E5: BM25

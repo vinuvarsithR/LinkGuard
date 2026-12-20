@@ -69,7 +69,7 @@ def get_models() -> Models | None:
     if not SETTINGS.get("use_models", True):
         return None
     if _models is None:
-        _models = Models(MODELS_DIR)
+        _models = Models(MODELS_DIR, use=Models.DEFAULT_USE + (("page_state",) if SETTINGS.get("use_page_state") else ()))
         for k, v in _models.status.items():
             print(f"model {k}: {v}")
     return _models

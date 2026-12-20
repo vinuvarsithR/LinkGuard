@@ -44,7 +44,7 @@ def cmd_scan(a) -> int:
     models = None
     if s.get("use_models", True) and not a.no_models:
         from .models import Models
-        models = Models(Path(a.models))
+        models = Models(Path(a.models), use=Models.DEFAULT_USE + (("page_state",) if s.get("use_page_state") else ()))
     kw = dict(timeout_read=a.timeout, retries=1, snapshots=SnapshotStore(Path(a.db).with_name("snapshots.db")),
               private=a.private or s.get("private", False),
               internal_domains=tuple(s.get("internal_domains", [])) + tuple(a.internal_domain or ()),
