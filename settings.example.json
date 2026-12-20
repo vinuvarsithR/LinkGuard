@@ -1,5 +1,11 @@
 {
   "private": false,
   "internal_domains": ["corp.example.com", "intranet.example.com"],
-  "use_models": true
+  "use_models": true,
+  "host": "127.0.0.1",
+  "port": 8000,
+  "api_key": "",
+  "allowed_roots": [],
+  "check_workers": 16,
+  "max_age_hours": 24
 }

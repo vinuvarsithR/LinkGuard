@@ -80,6 +80,89 @@ def fix_pdf(src: Path, dst: Path, mapping: dict[str, str]) -> dict[str, int]:
     return counts
 
 
+# ---------------------------------------------------------------- PowerPoint / Excel
+
+def fix_ooxml(src: Path, dst: Path, mapping: dict[str, str], prefix: str) -> dict[str, int]:
+    """Change external hyperlink targets in the *.rels parts of a .pptx (prefix 'ppt/') or .xlsx ('xl/'),
+    plus HYPERLINK("...") formulas in Excel sheets. Text and formatting are untouched."""
+    counts = {old: 0 for old in mapping}
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            name = item.filename
+            if name.startswith(prefix) and (name.endswith(".rels") or (prefix == "xl/" and name.endswith(".xml"))):
+                s = data.decode("utf-8")
+                for old, new in mapping.items():
+                    for o, n in zip(_xml_variants(old), _xml_variants(new)):
+                        pats = ([(f'Target="{o}"', f'Target="{n}"')] if name.endswith(".rels") else
+                                [(f'HYPERLINK("{o}"', f'HYPERLINK("{n}"'),
+                                 (f'HYPERLINK(&quot;{o}&quot;', f'HYPERLINK(&quot;{n}&quot;')])
+                        for a, b in pats:
+                            c = s.count(a)
+                            if c:
+                                s = s.replace(a, b)
+                                counts[old] += c
+                data = s.encode("utf-8")
+            zout.writestr(item, data)
+    # sanity check: the result must still open
+    if prefix == "xl/":
+        import openpyxl
+        openpyxl.load_workbook(dst).close()
+    else:
+        import xml.etree.ElementTree as ET
+        with zipfile.ZipFile(dst) as z:
+            for n in z.namelist():
+                if n.endswith((".xml", ".rels")):
+                    ET.fromstring(z.read(n))
+    return counts
+
+
+# ---------------------------------------------------------------- HTML / Markdown / text
+
+def fix_html(src: Path, dst: Path, mapping: dict[str, str]) -> dict[str, int]:
+    """Change href="..." values only; everything else in the file is copied byte for byte."""
+    import html as _html
+    s = src.read_text(encoding="utf-8", errors="surrogateescape")
+    counts = {old: 0 for old in mapping}
+    for old, new in mapping.items():
+        for o in dict.fromkeys([old, _html.escape(old, quote=True), old.replace("&", "&amp;")]):
+            n = _html.escape(new, quote=True)
+            for q in ('"', "'"):
+                pat = re.compile(r'(href\s*=\s*' + q + r')' + re.escape(o) + q, re.I)
+                s, c = pat.subn(lambda m: m.group(1) + n + q, s)
+                counts[old] += c
+    dst.write_text(s, encoding="utf-8", errors="surrogateescape")
+    return counts
+
+
+_URL_END = r"(?=$|[\s)\]>\"'<]|[.,;:!?]+(?:$|\s))"
+
+
+def fix_text(src: Path, dst: Path, mapping: dict[str, str]) -> dict[str, int]:
+    """Markdown / plain text: replace the exact address wherever it appears as a whole URL
+    (so fixing http://x.org/a never touches http://x.org/a/b)."""
+    s = src.read_text(encoding="utf-8", errors="surrogateescape")
+    counts = {old: 0 for old in mapping}
+    for old, new in mapping.items():
+        pat = re.compile(r"(?<![\w/.:-])" + re.escape(old) + _URL_END)
+        s, c = pat.subn(lambda m: new, s)
+        counts[old] += c
+    dst.write_text(s, encoding="utf-8", errors="surrogateescape")
+    return counts
+
+
+def fixer_for(suffix: str):
+    suffix = suffix.lower()
+    return {
+        ".docx": fix_docx,
+        ".pdf": fix_pdf,
+        ".pptx": lambda a, b, m: fix_ooxml(a, b, m, "ppt/"),
+        ".xlsx": lambda a, b, m: fix_ooxml(a, b, m, "xl/"),
+        ".html": fix_html, ".htm": fix_html,
+        ".md": fix_text, ".markdown": fix_text, ".txt": fix_text,
+    }.get(suffix)
+
+
 # ---------------------------------------------------------------- apply
 
 def apply_changes(run_dir: Path, approved: list[dict]) -> list[dict]:
@@ -108,7 +191,10 @@ def apply_changes(run_dir: Path, approved: list[dict]) -> list[dict]:
         error = ""
         try:
             if mapping:
-                counts = (fix_docx if src.suffix.lower() == ".docx" else fix_pdf)(src, dst, mapping)
+                fixer = fixer_for(src.suffix)
+                if fixer is None:
+                    raise ValueError(f"no writer for {src.suffix} files")
+                counts = fixer(src, dst, mapping)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
         after = sha(dst) if dst.exists() else ""
@@ -152,40 +238,67 @@ def write_log(run_dir: Path, rows: list[dict]):
 GROUP_FILL = {"ok": "D9F2E3", "broken": "F9D6D5", "wrong": "FCE8C8", "unknown": "E3E6EA"}
 
 
+XLSX_MAX_LINK_ROWS = 200_000   # Excel stops at ~1M rows and gets slow long before; the CSV always has every row
+
+
 def write_report(run_dir: Path, state: dict) -> Path:
+    hdr = ["File", "Location", "Link", "Clickable", "Status", "Why", "Final address", "Times used", "Problem since",
+           "New since last scan"]
+
+    def row(occ):
+        r = state["results"].get(occ["key"], {})
+        return r, [occ["doc_name"], occ["location"], occ["raw_url"], "yes" if occ["clickable"] else "no (text)",
+                   r.get("name", ""), r.get("rule", ""), r.get("final_url", ""),
+                   state["counts"].get(occ["key"], 1), r.get("problem_since", ""),
+                   "yes" if r.get("new_problem") else ""]
+
+    with open(run_dir / "all_links.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["Path"] + hdr)
+        for occ in state["occurrences"]:
+            w.writerow([occ["doc_path"]] + row(occ)[1])
+
     wb = Workbook()
     ws = wb.active
     ws.title = "All links"
-    hdr = ["File", "Location", "Link", "Clickable", "Status", "Why", "Final address", "Times used"]
     ws.append(hdr)
-    for occ in state["occurrences"]:
-        r = state["results"].get(occ["key"], {})
-        ws.append([occ["doc_name"], occ["location"], occ["raw_url"], "yes" if occ["clickable"] else "no (text)",
-                   r.get("name", ""), r.get("rule", ""), r.get("final_url", ""),
-                   state["counts"].get(occ["key"], 1)])
-        fill = GROUP_FILL.get(r.get("group", ""), "FFFFFF")
-        ws.cell(ws.max_row, 5).fill = PatternFill("solid", fgColor=fill)
+    fills = {g: PatternFill("solid", fgColor=c) for g, c in GROUP_FILL.items()}
+    occs = state["occurrences"]
+    if len(occs) > XLSX_MAX_LINK_ROWS:
+        # big repositories: problems first, and say where the rest is
+        occs = sorted(occs, key=lambda o: state["results"].get(o["key"], {}).get("group", "") == "ok")
+        occs = occs[:XLSX_MAX_LINK_ROWS]
+    for n, occ in enumerate(occs, start=2):
+        r, values = row(occ)
+        ws.append(values)
+        fill = fills.get(r.get("group", ""))
+        if fill is not None:
+            ws.cell(n, 5).fill = fill     # (ws.max_row re-scans the sheet on every call: quadratic)
+    if len(state["occurrences"]) > XLSX_MAX_LINK_ROWS:
+        ws.append([f"Only the first {XLSX_MAX_LINK_ROWS:,} rows (problems first) are shown here; "
+                   f"all {len(state['occurrences']):,} are in all_links.csv"])
 
     rv = wb.create_sheet("Review")
-    rh = ["Key", "Broken link", "Status", "Suggested replacement", "Where it came from", "Score",
+    rh = ["Key", "Broken link", "Status", "Places in files", "Suggested replacement", "Where it came from", "Score",
           "Title match", "Text match", "Decision", "Approve (Y/N)", "Override URL", "Reviewer"]
     rv.append(rh)
     dv = DataValidation(type="list", formula1='"Y,N"', allow_blank=True)
     rv.add_data_validation(dv)
-    for key, rem in state["remedies"].items():
+    for n, (key, rem) in enumerate(state["remedies"].items(), start=2):
         r = state["results"][key]
         best = rem["candidates"][0] if rem["candidates"] else {}
-        rv.append([key, r["url"], r["name"], best.get("url", ""), best.get("source_name", ""),
+        rv.append([key, r["url"], r["name"], state["counts"].get(key, 1), best.get("url", ""), best.get("source_name", ""),
                    best.get("score", ""), best.get("title_sim", ""), best.get("text_sim", ""),
                    rem["decision"], "Y" if rem["decision"] == "AUTO" else "", "", ""])
-        dv.add(f"J{rv.max_row}")
+        dv.add(f"K{n}")
 
     for sheet in (ws, rv):
         for c in sheet[1]:
             c.font = Font(bold=True, color="FFFFFF")
             c.fill = PatternFill("solid", fgColor="1F2A44")
             c.alignment = Alignment(vertical="center")
-        for col in sheet.columns:
+        # column widths from the first rows only (measuring every cell of a big sheet takes minutes)
+        for col in sheet.iter_cols(min_row=1, max_row=min(sheet.max_row, 500)):
             width = min(60, max(10, max(len(str(c.value or "")) for c in col) + 2))
             sheet.column_dimensions[col[0].column_letter].width = width
         sheet.freeze_panes = "A2"

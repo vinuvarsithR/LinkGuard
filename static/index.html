@@ -198,14 +198,14 @@ main{padding:24px 28px 60px;max-width:1500px;margin:0 auto}
   <section class="hero">
     <div>
       <h1>Find the links that<br><em>look fine but aren't.</em></h1>
-      <p>LinkGuard scans a folder of PDF and Word files, checks every link, and catches pages that open but lead to the wrong place. Each replacement is checked against a saved copy of the original page (LinkGuard's own copy, or an archived one) before anyone approves it.</p>
+      <p>LinkGuard scans a folder of PDF, Word, PowerPoint, Excel, HTML and Markdown files, checks every link, and catches pages that open but lead to the wrong place. Each replacement is checked against a saved copy of the original page (LinkGuard's own copy, or an archived one) before anyone approves it.</p>
       <div class="cta"><button class="btn primary" id="heroRun">Run the demo scan</button><span style="color:var(--ink3);font-size:13px">Built-in test website, works offline</span></div>
     </div>
     <div class="drop" id="drop">
       <div class="ico"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#7c9cff" stroke-width="2" stroke-linecap="round"><path d="M12 16V4M6 10l6-6 6 6"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></div>
-      <b>Drop PDF or DOCX files here</b><br><span style="font-size:13px">or click to choose. Scanned against the live web.</span>
+      <b>Drop PDF, Word, PowerPoint, Excel, HTML or Markdown files here</b><br><span style="font-size:13px">or click to choose. Scanned against the live web.</span>
       <div class="files" id="dropFiles"></div>
-      <input type="file" id="fileInput" multiple accept=".pdf,.docx" hidden>
+      <input type="file" id="fileInput" multiple accept=".pdf,.docx,.pptx,.xlsx,.html,.htm,.md,.markdown" hidden>
     </div>
   </section>
 
@@ -239,6 +239,25 @@ main{padding:24px 28px 60px;max-width:1500px;margin:0 auto}
 <div class="toast" id="toast"></div>
 
 <script>
+// API key (only needed when the server was started with one): taken from ?key=... once, then remembered.
+const urlKey = new URLSearchParams(location.search).get('key');
+if (urlKey) localStorage.setItem('lgKey', urlKey);
+const apiKey = () => localStorage.getItem('lgKey') || '';
+const withKey = u => apiKey() ? u + (u.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(apiKey()) : u;
+const _fetch = window.fetch.bind(window);
+window.fetch = async (u, opt = {}) => {
+  if (typeof u === 'string' && u.startsWith('/api/')) {
+    opt.headers = Object.assign({}, opt.headers || {}, apiKey() ? {'X-API-Key': apiKey()} : {});
+    const r = await _fetch(u, opt);
+    if (r.status === 401) {
+      const k = prompt('This LinkGuard server needs an API key:');
+      if (k) { localStorage.setItem('lgKey', k); return window.fetch(u, opt); }
+    }
+    return r;
+  }
+  return _fetch(u, opt);
+};
+
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ICON = {
@@ -319,7 +338,7 @@ function reset(){
 }
 function listen(since){
   es && es.close();
-  es = new EventSource(`/api/events/${runId}?since=${since}`);
+  es = new EventSource(withKey(`/api/events/${runId}?since=${since}`));
   es.onmessage = m => { const e = JSON.parse(m.data); if(e.i <= lastI) return; lastI = e.i; handle(e); };
   es.onerror = () => {};
 }
@@ -488,7 +507,7 @@ $('#applyBtn').onclick = async () => {
     ${j.changes.map(c => `<tr><td>${esc(c.file)}</td><td>${esc(c.location)}</td><td class="mono">${esc(c.old_url)}</td><td class="mono">${esc(c.new_url)}</td><td>${esc(c.approved_by)}</td><td class="${c.status==='applied'?'st-applied':'st-reported'}">${esc(c.status)}</td></tr>`).join('')}</table>`;
   toast(`${applied} fixes written to new copies. Originals backed up and untouched.`);
 };
-const dl = (f, sub) => `<a class="dl" href="/api/download/${runId}/${encodeURIComponent(f)}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#46d9c4" stroke-width="2" stroke-linecap="round"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg><span>${esc(f)}<small>${sub}</small></span></a>`;
+const dl = (f, sub) => `<a class="dl" href="${withKey(`/api/download/${runId}/${encodeURIComponent(f)}`)}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#46d9c4" stroke-width="2" stroke-linecap="round"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg><span>${esc(f)}<small>${sub}</small></span></a>`;
 let tt; function toast(m){ const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), 3800); }
 </script>
 </body>

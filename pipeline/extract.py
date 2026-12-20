@@ -1,4 +1,4 @@
-"""Part 1: crawl a folder and extract every link from PDF and DOCX files."""
+"""Part 1: crawl a folder and extract every link from PDF, Word, PowerPoint, Excel, HTML and Markdown files."""
 from __future__ import annotations
 
 import datetime as dt
@@ -12,8 +12,9 @@ import pymupdf  # PyMuPDF
 import docx
 from docx.opc.exceptions import PackageNotFoundError
 import zipfile
+import xml.etree.ElementTree  # noqa: F401  (used by the PowerPoint reader)
 
-SUPPORTED = {".pdf", ".docx"}
+SUPPORTED = {".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm", ".md", ".markdown"}
 
 # Plain-text URL pattern: http(s)://... or www....
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'{}|\\^`\[\]]+", re.I)
@@ -257,33 +258,243 @@ def extract_docx(path: Path, doc: Document):
                 doc.links.append(make_occ(doc, loc.replace("body ", ""), u, "", ptext, "plain_text", False))
 
 
+# ---------------------------------------------------------------- PowerPoint
+
+_NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+
+def _rels(z: zipfile.ZipFile, part: str) -> dict[str, str]:
+    """rId -> external Target for one OOXML part (e.g. ppt/slides/slide1.xml)."""
+    import xml.etree.ElementTree as ET
+    folder, name = part.rsplit("/", 1)
+    rp = f"{folder}/_rels/{name}.rels"
+    if rp not in z.namelist():
+        return {}
+    out = {}
+    for r in ET.fromstring(z.read(rp)).iter(f"{{{_NS_REL}}}Relationship"):
+        if r.get("TargetMode") == "External" and r.get("Type", "").endswith("/hyperlink"):
+            out[r.get("Id")] = r.get("Target", "")
+    return out
+
+
+def extract_pptx(path: Path, doc: Document):
+    import xml.etree.ElementTree as ET
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError):
+        doc.status = "corrupt"
+        return
+    with z:
+        try:
+            core = ET.fromstring(z.read("docProps/core.xml"))
+            t = core.find("{http://purl.org/dc/elements/1.1/}title")
+            doc.title = (t.text or "") if t is not None else ""
+            c = core.find("{http://purl.org/dc/terms/}created")
+            if c is not None and c.text:
+                doc.doc_date = re.sub(r"\D", "", c.text)[:8]
+        except (KeyError, ET.ParseError):
+            pass
+        slides = sorted((n for n in z.namelist() if re.match(r"ppt/(slides/slide|notesSlides/notesSlide)\d+\.xml$", n)),
+                        key=lambda n: ("notes" in n, int(re.search(r"(\d+)\.xml$", n).group(1))))
+        doc.pages = sum(1 for n in slides if "notes" not in n)
+        for part in slides:
+            rels = _rels(z, part)
+            root = ET.fromstring(z.read(part))
+            num = re.search(r"(\d+)\.xml$", part).group(1)
+            loc = f"slide {num}" + (" notes" if "notes" in part else "")
+            for para in root.iter(f"{{{_NS_A}}}p"):
+                ptext = "".join(t.text or "" for t in para.iter(f"{{{_NS_A}}}t"))
+                linked = set()
+                for run in para.iter(f"{{{_NS_A}}}r"):
+                    h = run.find(f"{{{_NS_A}}}rPr/{{{_NS_A}}}hlinkClick")
+                    url = rels.get(h.get(f"{{{_NS_R}}}id"), "") if h is not None else ""
+                    if url:
+                        anchor = "".join(t.text or "" for t in run.iter(f"{{{_NS_A}}}t"))
+                        doc.links.append(make_occ(doc, loc, url, anchor, ptext, "hyperlink", True))
+                        linked.add(normalize(url))
+                for u, ctx, _ in find_plain_urls(ptext):
+                    if normalize(u) not in linked:
+                        doc.links.append(make_occ(doc, loc, u, "", ctx, "plain_text", False))
+            # links on a whole shape or picture (no text run) - anchor is the shape's name
+            for nv in root.iter():
+                if nv.tag.endswith("}cNvPr"):
+                    h = nv.find(f"{{{_NS_A}}}hlinkClick")
+                    url = rels.get(h.get(f"{{{_NS_R}}}id"), "") if h is not None else ""
+                    if url:
+                        doc.links.append(make_occ(doc, loc, url, nv.get("descr") or nv.get("name") or "",
+                                                  nv.get("descr") or "", "shape_link", True))
+
+
+# ---------------------------------------------------------------- Excel
+
+HYPERLINK_FORMULA = re.compile(r'^=\s*HYPERLINK\(\s*"([^"]+)"(?:\s*[,;]\s*"([^"]*)")?', re.I)
+
+
+def extract_xlsx(path: Path, doc: Document):
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(path, read_only=False, data_only=False)
+    except Exception:
+        doc.status = "corrupt"
+        return
+    doc.title = wb.properties.title or ""
+    if wb.properties.created:
+        doc.doc_date = wb.properties.created.strftime("%Y%m%d")
+    doc.pages = len(wb.worksheets)
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                v = cell.value
+                loc = f"sheet {ws.title} cell {cell.coordinate}"
+                linked = set()
+                if cell.hyperlink is not None and cell.hyperlink.target:
+                    url = cell.hyperlink.target
+                    doc.links.append(make_occ(doc, loc, url, str(v or ""), f"{ws.title}: {v or ''}", "hyperlink", True))
+                    linked.add(normalize(url))
+                if isinstance(v, str):
+                    m = HYPERLINK_FORMULA.match(v)
+                    if m and normalize(m.group(1)) not in linked:
+                        doc.links.append(make_occ(doc, loc, m.group(1), m.group(2) or "", f"{ws.title}: {m.group(2) or ''}",
+                                                  "formula", True))
+                        linked.add(normalize(m.group(1)))
+                    elif not m:
+                        for u, ctx, _ in find_plain_urls(v):
+                            if normalize(u) not in linked:
+                                doc.links.append(make_occ(doc, loc, u, "", ctx, "plain_text", False))
+    wb.close()
+
+
+# ---------------------------------------------------------------- HTML
+
+def extract_html(path: Path, doc: Document):
+    from bs4 import BeautifulSoup
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    soup = BeautifulSoup(raw, "html.parser")
+    doc.title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    for n, a in enumerate(soup.find_all("a", href=True), start=1):
+        href = a["href"].strip()
+        if not href or href.startswith(("#", "javascript:")):
+            continue
+        block = a.find_parent(["p", "li", "td", "div", "section"]) or a.parent
+        ctx = squash(block.get_text(" ")) if block else ""
+        doc.links.append(make_occ(doc, f"link {n}", href, a.get_text(" ", strip=True), ctx[:400], "href", True))
+
+
+# ---------------------------------------------------------------- Markdown / text
+
+MD_LINK = re.compile(r"\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+MD_REF = re.compile(r"^\s*\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+.*)?$", re.M)
+
+
+def extract_text(path: Path, doc: Document):
+    """Markdown and plain text are text: every URL in them can be rewritten safely, so all count as clickable."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    md = path.suffix.lower() in (".md", ".markdown")
+    if md:
+        h = re.search(r"^#\s+(.+)$", text, re.M)
+        doc.title = h.group(1).strip() if h else ""
+    line_starts = [0] + [m.end() for m in re.finditer(r"\n", text)]
+
+    def line_of(pos):
+        import bisect
+        return bisect.bisect_right(line_starts, pos)
+
+    taken = []
+    if md:
+        for m in list(MD_LINK.finditer(text)) + list(MD_REF.finditer(text)):
+            url = m.group(2)
+            if url.startswith("#"):
+                continue
+            doc.links.append(make_occ(doc, f"line {line_of(m.start())}", url, m.group(1),
+                                      context_around(text, m.start(), m.end()), "markdown_link", True))
+            taken.append((m.start(), m.end()))
+    for m in URL_RE.finditer(text):
+        if any(a <= m.start() < b for a, b in taken):
+            continue
+        u = clean_url(m.group(0))
+        if len(u) > 8:
+            doc.links.append(make_occ(doc, f"line {line_of(m.start())}", u, "",
+                                      context_around(text, m.start(), m.end()), "plain_text", True))
+
+
+EXTRACTORS = {".pdf": extract_pdf, ".docx": extract_docx, ".pptx": extract_pptx, ".xlsx": extract_xlsx,
+              ".html": extract_html, ".htm": extract_html, ".md": extract_text, ".markdown": extract_text,
+              ".txt": extract_text}
+
+
 # ---------------------------------------------------------------- crawl
 
-def crawl(root: Path):
-    """Yield Document objects (with links) for every supported file under root."""
+def list_files(root: Path) -> list[Path]:
     root = Path(root)
-    files = sorted(
+    return sorted(
         p for p in root.rglob("*")
         if p.is_file() and p.suffix.lower() in SUPPORTED
         and not p.name.startswith(("~$", ".~lock"))
         and not any(part.startswith(".") for part in p.relative_to(root).parts)
         and ".fixed" not in p.stem and "_backup" not in p.parts
     )
+
+
+def extract_file(path: Path | str) -> Document:
+    """Extract one file. Never raises: a bad file comes back with a status instead."""
+    path = Path(path)
+    doc = Document(path=str(path), name=path.name, doc_type=path.suffix.lower()[1:])
+    try:
+        doc.sha256 = sha256(path)
+        mtime_date = dt.datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d")
+        EXTRACTORS[path.suffix.lower()](path, doc)
+        doc.doc_date = doc.doc_date or mtime_date
+    except PermissionError:
+        doc.status = "locked"
+    except Exception:  # never let one file stop the run
+        doc.status = "corrupt"
+    return doc
+
+
+def doc_from_dict(d: dict) -> Document:
+    links = [Occurrence(**o) for o in d.get("links_full", [])]
+    doc = Document(**{k: v for k, v in d.items() if k not in ("links", "links_full")})
+    doc.links = links
+    return doc
+
+
+def doc_to_cache(doc: Document) -> dict:
+    d = asdict(doc)
+    d["links_full"] = d.pop("links")
+    return d
+
+
+def crawl(root: Path, cache=None, workers: int = 1):
+    """Yield Document objects (with links) for every supported file under root.
+
+    cache: optional pipeline.linkdb.LinkDB. Files whose size and modified time have not changed since the
+    last scan are not opened again (their links come from the cache), which is what makes repeat scans of a
+    large repository cheap. workers > 1 extracts files in parallel processes.
+    """
+    files = list_files(root)
+    todo = []
     for path in files:
-        doc = Document(path=str(path), name=path.name, doc_type=path.suffix.lower()[1:])
-        try:
-            doc.sha256 = sha256(path)
-            if not doc.doc_date:
-                doc.doc_date = dt.datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d")
-            mtime_date = doc.doc_date
-            doc.doc_date = ""
-            if doc.doc_type == "pdf":
-                extract_pdf(path, doc)
-            else:
-                extract_docx(path, doc)
-            doc.doc_date = doc.doc_date or mtime_date
-        except PermissionError:
-            doc.status = "locked"
-        except Exception as e:  # never let one file stop the run
-            doc.status = f"corrupt"
-        yield doc
+        if cache is not None:
+            st = path.stat()
+            hit = cache.get_doc(str(path), st.st_size, st.st_mtime_ns)
+            if hit is not None:
+                yield doc_from_dict(hit)
+                continue
+        todo.append(path)
+
+    def store(doc):
+        if cache is not None and doc.status == "ok":
+            st = Path(doc.path).stat()
+            cache.put_doc(doc.path, st.st_size, st.st_mtime_ns, doc_to_cache(doc))
+        return doc
+
+    if workers > 1 and len(todo) > 4:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(workers) as ex:
+            for doc in ex.map(extract_file, todo, chunksize=8):
+                yield store(doc)
+    else:
+        for path in todo:
+            yield store(extract_file(path))

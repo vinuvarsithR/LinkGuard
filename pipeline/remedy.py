@@ -88,14 +88,35 @@ def url_variants(url: str) -> list[str]:
     return out[:10]
 
 
+_FILE_INDEX: dict[str, tuple[float, dict[str, list[Path]]]] = {}
+_FILE_INDEX_LOCK = __import__("threading").Lock()
+
+
+def _file_index(root: Path, max_age: float = 120.0) -> dict[str, list[Path]]:
+    """name (lower case) -> files under root. Built once per folder, not once per missing link,
+    so a repository with 100k files and many missing local links is walked only once."""
+    import time
+    key = str(Path(root).resolve())
+    with _FILE_INDEX_LOCK:
+        hit = _FILE_INDEX.get(key)
+        if hit and time.time() - hit[0] < max_age:
+            return hit[1]
+        idx: dict[str, list[Path]] = {}
+        for p in Path(root).rglob("*"):
+            if p.is_file() and "_backup" not in p.parts and "_output" not in p.parts:
+                idx.setdefault(p.name.lower(), []).append(p)
+        _FILE_INDEX[key] = (time.time(), idx)
+        return idx
+
+
 def find_local(name: str, root: Path) -> list[Path]:
     name = Path(unquote(name)).name.lower()
-    files = [p for p in root.rglob("*") if p.is_file() and "_backup" not in p.parts and "_output" not in p.parts]
-    exact = [p for p in files if p.name.lower() == name]
-    if exact:
-        return exact[:3]
-    scored = sorted(((SequenceMatcher(None, p.name.lower(), name).ratio(), p) for p in files), reverse=True)
-    return [p for s, p in scored[:3] if s >= 0.85]
+    idx = _file_index(root)
+    if name in idx:
+        return idx[name][:3]
+    scored = sorted(((SequenceMatcher(None, n, name).ratio(), n) for n in idx
+                     if abs(len(n) - len(name)) <= max(3, len(name) // 4)), reverse=True)
+    return [p for s, n in scored[:3] if s >= 0.85 for p in idx[n][:1]]
 
 
 # ---------------------------------------------------------------- verify + score

@@ -17,8 +17,17 @@ STAGES = ["extract", "detect", "replace", "verify", "writeback", "review"]
 
 
 class Run:
-    def __init__(self, run_id: str, folder: Path, out_root: Path, checker_kwargs: dict, workers: int = 8):
+    def __init__(self, run_id: str, folder: Path, out_root: Path, checker_kwargs: dict, workers: int = 8,
+                 linkdb=None, extract_workers: int = 1, animate: bool = False, verbose_limit: int = 3000):
+        """linkdb: pipeline.linkdb.LinkDB to reuse work between scans (or None).
+        extract_workers: processes used to read files. animate: slow the link list down for the demo UI.
+        verbose_limit: above this many links, per-link events are replaced by progress events
+        (a browser cannot usefully show 100k rows arriving one by one)."""
         self.id = run_id
+        self.linkdb = linkdb
+        self.extract_workers = extract_workers
+        self.animate = animate
+        self.verbose_limit = verbose_limit
         self.folder = Path(folder)
         self.dir = out_root / run_id
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -69,17 +78,24 @@ class Run:
         self.emit("setup", st["setup"])
         self.emit("stage", {"stage": "extract", "status": "running"})
         doc_dates = {}
-        for doc in crawl(self.folder):
+        cached_docs = 0
+        for doc in crawl(self.folder, cache=self.linkdb, workers=self.extract_workers):
             st["documents"].append(doc.to_dict())
-            self.emit("document", doc.to_dict())
+            quiet = len(st["occurrences"]) >= self.verbose_limit
+            if not quiet:
+                self.emit("document", doc.to_dict())
+            elif len(st["documents"]) % 200 == 0:
+                self.emit("progress", {"stage": "extract", "done": len(st["documents"]), "total": 0})
             for occ in doc.links:
                 d = occ.to_dict()
                 d["id"] = len(st["occurrences"])
                 st["occurrences"].append(d)
                 st["counts"][d["key"]] = st["counts"].get(d["key"], 0) + 1
                 doc_dates.setdefault(d["key"], doc.doc_date)
-                self.emit("link", d)
-                time.sleep(0.03)  # lets the UI animate; negligible for real runs
+                if len(st["occurrences"]) <= self.verbose_limit:
+                    self.emit("link", d)
+                    if self.animate:
+                        time.sleep(0.03)  # demo only: lets the UI animate
         uniq = {}
         for o in st["occurrences"]:
             uniq.setdefault(o["key"], o)
@@ -90,18 +106,42 @@ class Run:
         self.emit("stage", {"stage": "detect", "status": "running"})
 
         def check_one(o):
+            # local links depend on the document's folder, so only web results are shared between scans
+            if self.linkdb is not None and o["link_type"] == "web":
+                hit = self.linkdb.get_check(o["key"])
+                if hit is not None:
+                    return hit
             doc_dir = str(Path(o["doc_path"]).parent)
-            return classify(self.checker, o["key"], o["url"], o["link_type"], doc_dir, doc_dates.get(o["key"], ""))
+            r = classify(self.checker, o["key"], o["url"], o["link_type"], doc_dir, doc_dates.get(o["key"], "")).to_dict()
+            if self.linkdb is not None and o["link_type"] == "web":
+                self.linkdb.put_check(o["key"], r)
+            return r
 
+        reused = 0
         with ThreadPoolExecutor(self.workers) as ex:
             futs = {ex.submit(check_one, o): k for k, o in uniq.items()}
-            for f in as_completed(futs):
-                r = f.result().to_dict()
+            for n, f in enumerate(as_completed(futs), start=1):
+                r = f.result()
+                reused += "cached_at" in r
                 st["results"][r["key"]] = r
-                self.emit("checked", r)
+                if len(uniq) <= self.verbose_limit:
+                    self.emit("checked", r)
+                elif n % 200 == 0:
+                    self.emit("progress", {"stage": "detect", "done": n, "total": len(uniq)})
         groups = {}
         for r in st["results"].values():
             groups[r["group"]] = groups.get(r["group"], 0) + 1
+        newly_broken = 0
+        if self.linkdb is not None:
+            for k, r in st["results"].items():
+                prev = self.linkdb.previous_group(k, self.id)
+                r["new_problem"] = r["group"] in ("broken", "wrong") and prev in ("ok", None)
+                newly_broken += r["new_problem"] and prev == "ok"
+            self.linkdb.record(self.id, st["results"])
+            for k, r in st["results"].items():
+                if r["group"] in ("broken", "wrong"):
+                    since = self.linkdb.broken_since(k)
+                    r["problem_since"] = time.strftime("%Y-%m-%d", time.localtime(since)) if since else ""
         self.emit("stage", {"stage": "detect", "status": "done", "groups": groups})
 
         # search index over our own saved pages (BM25 + E5 if the retriever model is on)
@@ -128,7 +168,20 @@ class Run:
         from .check import CheckResult
 
         def fix_one(r):
-            cr = CheckResult(**r)
+            web = uniq.get(r["key"], {}).get("link_type") == "web"
+            if self.linkdb is not None and web and "cached_at" in r:
+                hit = self.linkdb.get_remedy(r["key"], r["label"])
+                if hit is not None:
+                    return r["key"], hit
+            key, cands = _fix(r)
+            if self.linkdb is not None and web:
+                self.linkdb.put_remedy(key, r["label"], cands)
+            return key, cands
+
+        def _fix(r):
+            import dataclasses
+            fields = {f.name for f in dataclasses.fields(CheckResult)}
+            cr = CheckResult(**{k: v for k, v in r.items() if k in fields})
             self.emit("searching", {"key": r["key"]})
             o = uniq.get(r["key"], {})
             ctx = {"anchor": o.get("anchor_text", ""), "context": o.get("context", ""),
@@ -155,6 +208,8 @@ class Run:
         st["summary"] = {"documents": len(st["documents"]), "links": len(st["occurrences"]),
                          "unique": len(uniq), "groups": groups, "buckets": buckets,
                          "seconds": round(time.time() - t0, 1), "search_pages": len(index) if index else 0,
+                         "reused_checks": reused, "newly_broken": newly_broken,
+                         "occurrences_to_fix": sum(st["counts"].get(k, 0) for k in st["remedies"]),
                          **st["setup"]}
         write_report(self.dir, st)
         self.emit("summary", st["summary"])
@@ -172,11 +227,16 @@ class Run:
             for o in st["occurrences"]:
                 if o["key"] != key:
                     continue
+                target = new
+                if cand.get("source") == "local_file":
+                    # candidates are relative to the scanned folder; a link must be relative to its own document
+                    import os
+                    target = os.path.relpath(self.folder / new, Path(o["doc_path"]).parent).replace("\\", "/")
                 items.append({
-                    "doc_path": o["doc_path"], "old_raw": o["raw_url"], "new_url": new, "key": key,
+                    "doc_path": o["doc_path"], "old_raw": o["raw_url"], "new_url": target, "key": key,
                     "clickable": o["clickable"], "location": o["location"],
                     "source": cand.get("source_name", "manual"), "score": cand.get("score", ""),
-                    "bucket": cand.get("bucket", "MANUAL"), "reviewer": reviewer,
+                    "bucket": cand.get("bucket", "MANUAL"), "reviewer": a.get("reviewer") or reviewer,
                     "evidence": f"title {cand.get('title_sim', '')} / text {cand.get('text_sim', '')}; "
                                 + "; ".join(cand.get("reasons", [])),
                 })
@@ -188,6 +248,16 @@ class Run:
         self.emit("stage", {"stage": "review", "status": "done"})
         self.save()
         return log
+
+    @classmethod
+    def load(cls, run_dir: Path) -> "Run":
+        """Re-open a finished scan from its results.json (after a restart, or for the command line)."""
+        run_dir = Path(run_dir)
+        state = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+        run = cls(run_dir.name, Path(state.get("folder", ".")), run_dir.parent, {"use_wayback": False})
+        run.state = state
+        run.done = True
+        return run
 
     def save(self):
         (self.dir / "results.json").write_text(json.dumps(self.state, indent=1, default=str), encoding="utf-8")

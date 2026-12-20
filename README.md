@@ -1,6 +1,6 @@
 # LinkGuard: broken-link detection and verified repair
 
-LinkGuard scans a folder of PDF and Word files, finds links that are broken or that open the wrong page,
+LinkGuard scans a folder of PDF, Word, PowerPoint, Excel, HTML and Markdown files, finds links that are broken or that open the wrong page,
 finds a replacement, checks that the replacement really is the same content as the original, and writes
 approved fixes into copies of the files with a full change log.
 
@@ -30,7 +30,8 @@ runs, using its rules only.
 - **Demo sites** (default): a built-in fake website (port 8765) and fake Wayback Machine. Every problem type
   has one example, including a page that moved with no redirect (found by searching the site's own pages).
   Works offline and gives the same result every time.
-- **Live web**: type a folder path (e.g. `D:\Link rot\docs`) or drop PDF/DOCX files on the page.
+- **Live web**: type a folder path (e.g. `D:\Link rot\docs`) or drop files on the page
+  (.pdf, .docx, .pptx, .xlsx, .html/.htm, .md).
 - **Private** (tick box, or `"private": true` in `settings.json`): nothing is sent to archive.org or any other
   outside service. Internal addresses (intranet, `.local`, `.corp`, private IPs, and any domain listed in
   `settings.json` → `internal_domains`) are never sent outside, even when Private is off.
@@ -38,18 +39,42 @@ runs, using its rules only.
 ## What each part does
 | Part | File | What it does |
 |---|---|---|
-| 1 Extract | `pipeline/extract.py` | Pulls clickable and plain-text links from PDF (PyMuPDF) and Word (python-docx), with the sentence around each |
+| 1 Extract | `pipeline/extract.py` | Pulls clickable and plain-text links from PDF (PyMuPDF), Word (python-docx), PowerPoint (slides + notes), Excel (cell links + `HYPERLINK()` formulas), HTML and Markdown, with the sentence around each. Files are read in parallel; unchanged files are not re-read on the next scan |
+| Scan memory | `pipeline/linkdb.py` | SQLite: links of each file (by size + modified time), latest check of each URL, repair candidates, and a per-scan history ("broken since", "new since last scan") |
 | 2 Detect | `pipeline/check.py` | Checks each unique URL once and labels it with rules (404, DNS, blocked, parked, homepage redirect, soft-404, off-topic); **model 3** gives a second opinion on pages the rules call healthy |
 | Saved copies | `pipeline/snapshots.py` | Keeps LinkGuard's own copy of every healthy page (SQLite). Later, a broken link is compared with this copy; archive.org is only a fallback for public links |
 | 3 Find | `pipeline/remedy.py`, `pipeline/index.py` | Candidates: permanent redirect, small address changes, moved local file, **search of your own pages (BM25 + model 1, fused with RRF)**, archived copy |
 | 4 Verify | `pipeline/remedy.py`, `pipeline/models.py` | **Model 2** gives P(same content as the original); thresholds chosen on validation data. Without it, the original rule score is used |
 | 5 Review | UI | Reviewer ticks the fixes to apply; nothing is written before this |
-| 6 Write back & log | `pipeline/writeback.py` | Edits link targets in a new copy (`.fixed.docx` / `.fixed.pdf`); originals backed up, never changed; every change goes to `change_log.csv` |
+| 6 Write back & log | `pipeline/writeback.py` | Edits link targets in a new copy (`name.fixed.ext`) for every supported type; originals backed up, never changed; every change goes to `change_log.csv` |
 
 Fill the saved-copy store with an organisation's own pages (run inside the network, e.g. weekly):
 ```
 python -m pipeline.seed_snapshots https://intranet.example.com/ --max-pages 2000
 ```
+
+## Command line (scheduled scans, big repositories)
+```
+python -m pipeline.cli scan "D:\Shared\Policies" --private            # writes results.json + link_report.xlsx
+python -m pipeline.cli apply workspace\runs\<run id>                   # applies rows marked Y in the Review sheet
+python -m pipeline.cli apply workspace\runs\<run id> --auto-only       # applies only AUTO decisions
+python -m pipeline.cli stats                                           # what the scan memory holds
+```
+The reviewer workflow without the browser: `scan` → open `link_report.xlsx`, sheet **Review**, put `Y` in
+"Approve (Y/N)" (and an address in "Override URL" to use your own) → `apply`. Each approved link is fixed in
+**every** file that uses it. `scan --fail-on broken` exits with code 2 when broken links exist (for CI / Task Scheduler).
+Repeat scans reuse link checks younger than `--max-age-hours` (default 24; timeouts and server errors are always re-checked).
+
+Measured on Claude's Linux test machine (4 cores), 2,000 synthetic files (half .docx, half .md), 20,000 links,
+300 unique, all on the local demo site (`--private --no-models`): first scan 25.6 s, repeat scan 3.2 s
+(62.6 s and 38.5 s before fixing a slow loop in the Excel report, a bug that was also in the original code).
+
+## Running it for a team (server / Docker)
+`settings.json` (copy `settings.example.json`) can set `host`, `port`, `api_key`, `allowed_roots` (folders a scan may
+read), `check_workers` and `max_age_hours`. The server refuses to listen on anything but localhost without an
+`api_key`; the browser UI asks for the key once. Docker: see the comment at the top of `Dockerfile`.
+Past scans are kept on disk and listed at `/api/runs` after a restart.
+Security rule: cloud metadata addresses (169.254.169.254 etc.) are never fetched, even after a redirect.
 
 ## The three trained models
 | # | Model | Starts from | Learns | Replaces |
@@ -81,7 +106,9 @@ Splitting by site means the test sites are never seen in training (no leakage).
 Tests (no internet, no models needed): `python -m pytest -q`
 
 ## Known limits
-- Plain-text URLs in PDFs are reported, not rewritten (rewriting printed text breaks the layout).
+- Plain-text URLs in PDF, Word, PowerPoint and Excel are reported, not rewritten (rewriting printed text breaks the
+  layout). In Markdown every URL is rewritten, since the file is plain text.
+- Old binary formats (.doc, .ppt, .xls) are not read; convert them first.
 - A replacement is only offered when there is a saved copy of the original to compare with.
 - The training sites are public stand-ins for a company intranet; results on a real intranet may differ.
 - Page-state training labels come from the rules (weak labels), so the model is only judged on human labels.

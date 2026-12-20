@@ -165,6 +165,46 @@ def is_root_path(p: str) -> bool:
 
 # ---------------------------------------------------------------- fetching
 
+# Cloud metadata endpoints. A document could contain a link to one of these; when LinkGuard runs on a cloud
+# server, fetching it could expose the server's credentials (SSRF). They are never fetched, even after a redirect.
+BLOCKED_HOSTS = {"169.254.169.254", "metadata.google.internal", "metadata", "100.100.100.200", "fd00:ec2::254",
+                 "169.254.170.2"}
+
+
+class BlockedHost(Exception):
+    pass
+
+
+class _LRU:
+    """Small thread-safe LRU so a scan of 100k links does not keep 100k page bodies in memory."""
+
+    def __init__(self, size: int):
+        from collections import OrderedDict
+        self.size, self.d, self.lock = size, OrderedDict(), threading.Lock()
+
+    def __contains__(self, k):
+        with self.lock:
+            return k in self.d
+
+    def __getitem__(self, k):
+        with self.lock:
+            self.d.move_to_end(k)
+            return self.d[k]
+
+    def get(self, k, default=None):
+        with self.lock:
+            if k not in self.d:
+                return default
+            self.d.move_to_end(k)
+            return self.d[k]
+
+    def __setitem__(self, k, v):
+        with self.lock:
+            self.d[k] = v
+            self.d.move_to_end(k)
+            while len(self.d) > self.size:
+                self.d.popitem(last=False)
+
 class Checker:
     def __init__(self, timeout_read=10.0, retries=1, wayback_base="https://archive.org",
                  wayback_web="https://web.archive.org", per_host=2, use_wayback=True,
@@ -182,7 +222,7 @@ class Checker:
         self.per_host = per_host
         self._host_locks: dict[str, threading.Semaphore] = {}
         self._lock = threading.Lock()
-        self._cache: dict[str, Fetch] = {}
+        self._cache = _LRU(4000)
         self._wb_cache: dict[str, dict] = {}
         self._dead_hosts: dict[str, str] = {}   # host -> error, so a dead site is only waited on once
         self.client = httpx.Client(headers={"User-Agent": UA, "Accept": "*/*"},
@@ -197,8 +237,9 @@ class Checker:
 
     def fetch(self, url: str, ua: str | None = None, max_hops: int = 15) -> Fetch:
         ck = (url, ua)
-        if ck in self._cache:
-            return self._cache[ck]
+        hit = self._cache.get(ck)
+        if hit is not None:
+            return hit
         f = Fetch(url=url)
         try:
             sp = urlsplit(url)
@@ -236,6 +277,8 @@ class Checker:
         headers = {"User-Agent": ua} if ua else {}
         for _ in range(max_hops):
             host = host_of(cur)
+            if host in BLOCKED_HOSTS:
+                raise BlockedHost(f"refused to fetch cloud metadata address {host}")
             with self._sem(host):
                 with self.client.stream("GET", cur, headers=headers) as r:
                     f.chain.append([r.status_code, cur])
@@ -352,6 +395,8 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     f = ck.fetch(url)
     err = f.error
     if err:
+        if err.startswith("BlockedHost"):
+            return res("BLOCKED", "cloud metadata address: never fetched (security rule)", "high", f)
         if "ConnectError" in err and ("Name or service" in err or "getaddrinfo" in err or "nodename" in err
                                       or "No address" in err or "11001" in err or "Temporary failure" in err):
             return res("DNS_FAILURE", "domain name does not resolve", "high", f)
