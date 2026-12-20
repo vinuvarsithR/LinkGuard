@@ -57,7 +57,38 @@ Validation macro-F1 0.50. Test (judged against **rule** labels, so not a fair te
 Too few "login" (6 in validation) and no "parked" training examples. Off by default; `"use_page_state": true` in
 settings.json turns it on. Needs more data and human labels (`training/label_sheet.py`) before it can be judged.
 
+## End-to-end on 400 real links (20 December 2026)
+**The labels were made by Claude, not checked by a person.** Before quoting these numbers, two team members
+should each re-label the same random 50 links by `training/LABELLING.md` and report agreement (Cohen's kappa).
+
+Sample: 400 links from real pages (`training/sample_real_links.py`). Labels: 257 ok, 131 unknown (bot-protected
+sites such as Unsplash, Wikipedia, Cloudflare pages, GitHub login), 11 broken, 1 wrong; 9 of the 12 have a known
+replacement. Run on the laptop, live web, models on CPU.
+
+Detection (first full run, 2,342 s):
+
+| | Rules only | With models |
+|---|---|---|
+| Accuracy | 0.9325 | 0.935 |
+| Macro F1 | 0.720 | 0.728 |
+| Broken recall | 1.0 | 1.0 |
+| Broken precision | 0.611 | 0.688 |
+
+Repair, 12 broken/wrong links, 9 with a known replacement (code at 3c824c8, 21 min):
+
+| | Rules only | With models |
+|---|---|---|
+| Correct fix offered | 2 / 9 | 2 / 9 |
+| Wrong fix offered | 1 | 0 |
+| Nothing offered | 6 | 7 |
+| Applied automatically | 0 | 0 |
+
+Before the sitemap/Wayback-redirect/unverified-lead changes, repair was 0 / 9. Both correct fixes (sgsa.org.uk, which
+blocks bots with 403, and a Django docs language path) are unverified suggestions for a person to approve. Still missed:
+two Porchlight book pages (found once via sitemap, then rate-limited), a renamed packaging guide, a Python wiki page
+with no Wayback copy, and two Django language paths. Twelve links is far too few to call this a repair rate; it shows
+that repair of real links needs a human in the loop, which is how the app is set up.
+
 ## Not measured yet
-- End-to-end on real broken links (`training/evaluate_end_to_end.py` needs 300–500 hand-labelled links).
+- Human check of the 400 labels (see above).
 - Page state on human labels.
-- CPU speed of the models on the laptop.
