@@ -261,7 +261,8 @@ class Checker:
                 or f.status in (429, 502, 503, 504)
             if transient and attempt < self.retries:
                 attempt += 1
-                time.sleep(1.0 * attempt)
+                # "too many requests": back off longer so the retry is not refused again
+                time.sleep((5.0 if f.status == 429 else 1.0) * attempt)
                 continue
             break
         f.elapsed = round(time.time() - t0, 2)

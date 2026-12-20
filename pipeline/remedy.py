@@ -57,6 +57,7 @@ class Candidate:
     score: float = 0.0
     bucket: str = ""          # AUTO / SUGGEST / MANUAL
     reasons: list = field(default_factory=list)
+    unverified: bool = False  # offered although its content could not be compared (never AUTO)
 
     def to_dict(self):
         return asdict(self)
@@ -285,20 +286,34 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
                         break
 
     # 3b) where did it go? the site's own sitemap, and the redirect the Wayback Machine saw (public links only)
-    if result.label not in ("REDIRECT_OK", "PARKED", "OFF_TOPIC") and arch.get("ok") \
-            and not any(c.bucket == "AUTO" for c in cands):
-        from .discover import sitemap_candidates, archived_redirects
+    if result.label not in ("REDIRECT_OK", "PARKED", "OFF_TOPIC") and not any(c.bucket == "AUTO" for c in cands):
+        from .discover import sitemap_candidates, archived_redirects, slug
         tried = {url, result.final_url} | {c.url for c in cands}
         found = [(u, "archived_redirect") for u in archived_redirects(ck, url)]
         if result.label not in ("DNS_FAILURE", "CONNECTION_FAILURE", "TIMEOUT", "SSL_ERROR"):
             found += [(u, "sitemap") for u in sitemap_candidates(ck, url)]
+            # the link may redirect to another site where the page is now missing: look in that site's sitemap too
+            if result.final_url and host_of(result.final_url) not in ("", host_of(url)):
+                found += [(u, "sitemap") for u in sitemap_candidates(ck, result.final_url)]
         for u, src in found:
             if u in tried:
                 continue
             tried.add(u)
             emit("try", {"key": result.key, "url": u, "via": src})
             c = verify_web(ck, u, src, url, arch, doc_date)
-            if c.status_label in ("OK", "REDIRECT_OK") and not c.veto:
+            # A strong lead (the old address's own redirect, or the same page name in the same site's sitemap)
+            # is still worth a person's look when its content cannot be compared: the site blocks automated
+            # checks, or no saved copy of the original exists. It is offered as an UNVERIFIED suggestion, never AUTO.
+            strong = src == "archived_redirect" or (slug(u) == slug(url) and reg_domain(u) == reg_domain(url))
+            blocked = c.status_label == "BLOCKED"
+            if strong and (blocked or (not arch.get("ok") and c.status_label in ("OK", "REDIRECT_OK"))):
+                c.veto, c.unverified, c.bucket, c.score = "", True, "SUGGEST", 50.0
+                c.reasons = [r for r in c.reasons if not r.startswith(("Rejected", "Match too weak", "Good match",
+                                                                        "Rule-certain"))]
+                c.reasons.append("Unverified: " + ("the site blocks automated checks" if blocked else
+                                 "no saved copy of the original to compare with") + "; check it by hand")
+                cands.append(c)
+            elif c.status_label in ("OK", "REDIRECT_OK") and not c.veto and arch.get("ok"):
                 cands.append(c)
 
     # 4) search the organisation's own pages (BM25 + fine-tuned E5)
@@ -323,7 +338,7 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
 
     # 5) trained verifier: re-score live candidates against the reference copy
     verifier = getattr(getattr(ck, "models", None), "verifier", None)
-    live = [c for c in cands if c.source not in ("local_file", "wayback") and not c.veto]
+    live = [c for c in cands if c.source not in ("local_file", "wayback") and not c.veto and not c.unverified]
     if verifier is not None and arch.get("ok") and live:
         pages = []
         for c in live:
@@ -356,7 +371,7 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
     level = {"AUTO": 2, "SUGGEST": 1, "MANUAL": 0}
 
     def rank(c: Candidate):
-        return (level.get(c.bucket, 0), c.source != "wayback", c.score)
+        return (level.get(c.bucket, 0), not c.unverified, c.source != "wayback", c.score)
     return sorted(cands, key=rank, reverse=True)
 
 

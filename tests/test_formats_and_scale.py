@@ -336,3 +336,25 @@ def test_archived_redirect_target():
     assert discover.archived_redirects(ck, "http://old.example/guide/") == ["https://new.example/guide/"]
     ck.private = True
     assert discover.archived_redirects(ck, "http://old.example/guide/") == []             # never in private mode
+
+
+def test_blocked_strong_lead_is_unverified_suggestion(monkeypatch):
+    """A page found by the old address's own redirect, on a site that blocks bots: offered, but never AUTO."""
+    from pipeline import remedy, discover
+    from pipeline.check import Checker, CheckResult
+    ck = Checker(private=True, retries=0)
+    monkeypatch.setattr(ck, "reference", lambda url, ts="": {"ok": True, "title": "Safety at sports grounds",
+                                                              "text": "guidance " * 50, "timestamp": "20111202",
+                                                              "origin": "wayback", "url": "x"})
+    monkeypatch.setattr(discover, "archived_redirects", lambda ck, url, k=2: ["http://new.example/"])
+    monkeypatch.setattr(discover, "sitemap_candidates", lambda ck, url, k=4: [])
+    monkeypatch.setattr(remedy, "url_variants", lambda url: [])
+    blocked = CheckResult(key="k", url="http://new.example/", label="BLOCKED", name="Blocked", group="unknown",
+                          rule="403", confidence="medium")
+    monkeypatch.setattr(remedy, "classify", lambda *a, **k: blocked)
+    res = CheckResult(key="k", url="http://old.example/", label="TIMEOUT", name="Timed out", group="broken",
+                      rule="", confidence="medium")
+    cands = remedy.remediate(ck, res, "", Path("."))
+    live = [c for c in cands if c.source == "archived_redirect"]
+    assert live and live[0].unverified and live[0].bucket == "SUGGEST"
+    assert any("Unverified" in r for r in live[0].reasons)

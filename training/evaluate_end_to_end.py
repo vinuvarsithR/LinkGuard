@@ -48,7 +48,9 @@ def run(rows, models, store, private, wayback):
             live = [c for c in cands if c.source != "wayback" and c.bucket in ("AUTO", "SUGGEST")]
             top = live[0] if live else None
         fixes.append({"url": r["url"], "pred": res.group, "label": res.label,
-                      "fix": top.url if top else "", "bucket": top.bucket if top else ""})
+                      "fix": top.url if top else "", "bucket": top.bucket if top else "",
+                      "unverified": bool(top and top.unverified),
+                      "verified_fix": next((c.url for c in live if not c.unverified), "") if top else ""})
         if i % 20 == 0:
             log(f"  {i}/{len(rows)}")
     return pred, fixes
@@ -59,7 +61,13 @@ def fix_scores(rows, fixes):
     right = sum(1 for r, f in want if f["fix"] and norm(f["fix"]) == norm(r["correct_replacement"]))
     auto = [(r, f) for r, f in want if f["bucket"] == "AUTO"]
     auto_right = sum(1 for r, f in auto if norm(f["fix"]) == norm(r["correct_replacement"]))
+    right_verified = sum(1 for r, f in want if f.get("verified_fix") and
+                         norm(f["verified_fix"]) == norm(r["correct_replacement"]))
+    unver = [(r, f) for r, f in want if f.get("unverified")]
     return {"links_with_known_fix": len(want), "correct_live_fix_offered": right,
+            "correct_verified_fix_offered": right_verified,
+            "top_offer_unverified": len(unver),
+            "top_offer_unverified_correct": sum(1 for r, f in unver if norm(f["fix"]) == norm(r["correct_replacement"])),
             "fix_rate": round(right / len(want), 4) if want else None,
             "auto_fixes": len(auto), "auto_fix_precision": round(auto_right / len(auto), 4) if auto else None}
 
