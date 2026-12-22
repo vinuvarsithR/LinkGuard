@@ -108,6 +108,10 @@ Django manual, version 1.11, whose page now redirects to version 4.2:
 > page has the same text with some changes: about 86% of the original's wording is still there. The title now says “4.2.11”
 > instead of “1.11.11”. One passage that changed: “The formatting system is enabled by default” (it used to say “disabled”).
 
+When LinkGuard finds nothing convincing, the paragraph says so and describes the closest page it looked at.
+
+![A suggestion on the review screen, with the explanation under it. The company is made up.](docs/screens/in-plain-words.png)
+
 You see it in the review screen, in the Excel report (`scan --explain`, or `explain` after a scan) and as a stream at
 `/api/explain/<run id>?link=<key>`. Three parts write it, and each may only do its own job:
 

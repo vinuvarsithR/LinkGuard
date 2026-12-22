@@ -106,7 +106,7 @@ def cmd_run(a):
 
 def summary(out: dict):
     rows = out["rows"]
-    written = [p for r in rows for p in r["pieces"] if p["by"] == "model" and p["text"] != E.DIFFERENT]
+    written = [p for r in rows for p in r["pieces"] if p.get("said")]
     dropped = [p for r in rows for p in r["pieces"] if p.get("dropped")]
     print(f"\n{out['model']}  ({out['split']}, {len(rows)} explanations, {out['threads']} threads)")
     print("sentences of the model shown:  ", share(len(written), len(written) + len(dropped)))
@@ -134,7 +134,7 @@ def write_sheet(rows: list[dict], path: Path):
         w.writerow(["id", "about", "sentence", "shown", "page title", "page text", "true (y/n)", "note"])
         for r in rows:
             for p in r["pieces"]:
-                s = p.get("dropped") or (p["text"] if p["by"] == "model" and p["text"] != E.DIFFERENT else "")
+                s = p.get("dropped") or p.get("said")
                 if s:
                     side = "old" if s.startswith(E.OLD) else "new"
                     w.writerow([r["id"], side, s, "no" if p.get("dropped") else "yes", r["pages"][side]["title"],
@@ -172,9 +172,9 @@ def cmd_planted(a):
     good = []
     for r in out["rows"]:
         for p in r["pieces"]:
-            if p["by"] == "model" and p["text"] != E.DIFFERENT:
-                side = "old" if p["text"].startswith(E.OLD) else "new"
-                good.append((p["text"], r["pages"][side], E.OLD if side == "old" else E.NEW))
+            if p.get("said"):
+                side = "old" if p["said"].startswith(E.OLD) else "new"
+                good.append((p["said"], r["pages"][side], E.OLD if side == "old" else E.NEW))
     caught: dict[str, list[int]] = {}
     for s, page, start in good:
         others = [x[0] for x in good if x[2] == start and x[1]["title"] != page["title"]]
@@ -295,7 +295,7 @@ def cmd_speed(a):
         t = time.time()
         pieces = list(E.explain(f, llm))
         sec = time.time() - t
-        n = sum(p["text"].startswith((E.OLD, E.NEW)) and p["by"] == "model" for p in pieces)
+        n = sum("said" in p for p in pieces)
         took.setdefault({1: "one page described", 2: "two pages described"}.get(n, "the rules wrote it"), []).append(sec)
         if a.verbose:
             print(f"\n{sec:.1f} s  {' '.join(p['text'] for p in pieces)}")

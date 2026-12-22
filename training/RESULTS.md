@@ -107,11 +107,12 @@ Practice and test use different sites.
 | Test, public manuals, 2018 against 2024 | Python, Git, Apache, Kerberos, Keystone, BorgBackup, four Debian manuals | 109 |
 | Test, one company's policies, February 2024 against December 2026 | GitLab's public staff handbook | 36 |
 
-Everything was frozen before the test, and the test was run once. The suggestions are LinkGuard's own, found with its
-rules only: the three trained models were not installed on the test machine. 77 of the 145 suggestions are the right page
-and 68 are not. For 63 the text is mostly the same, for 71 little of it is shared, and 11 are archived copies, where only
-the original is described. All pages are public, so the language model may have met some of them in its own training. It
-has never met a company's internal pages, and its numbers there can be different.
+Everything was frozen before the test, and the test was run once. For each link the page LinkGuard ranks first was
+explained. It found these with its rules only: the three trained models were not installed on the test machine. 77 of the
+145 are the right page and 68 are not. LinkGuard had turned down 23 of those 68 by itself (decision MANUAL), so it offers
+45 wrong pages for approval. For 63 the text is mostly the same, for 71 little of it is shared, and 11 are archived
+copies, where only the original is described. All pages are public, so the language model may have met some of them in its
+own training. It has never met a company's internal pages, and its numbers there can be different.
 
 ### Is it true?
 | | Manuals | Company policies | Together |
@@ -137,11 +138,12 @@ When two pages share little wording, the model is asked whether they are about t
 | Wrong page, doubt raised | 32 of 41 | 16 of 22 | 48 of 63 (76%) |
 | Right page, doubt raised | 1 of 5 | 1 of 3 | 2 of 8 |
 
-The 15 wrong pages without a doubt are close relatives of the right one, such as two teams that both do billing. The text
-still says how little of the wording is shared and asks the reader to read the page.
+LinkGuard offers 40 of the 63 wrong pages for approval, and 28 of these got the doubt (70%). It had turned down the other
+23 itself, and 20 of those got it. The 15 wrong pages without a doubt are close relatives of the right one, such as two
+teams that both do billing. The text still says how little of the wording is shared.
 
 ### The same text is not always the right page
-For 63 suggestions the text says that the page has the same text, with or without changes. That is measured, so it is
+For 63 links the text says that the page has the same text, with or without changes. That is measured, so it is
 true, but 5 of the 63 are not the page the link was for. Two are a whole manual on one page, which does contain the
 chapter. Three are look-alikes: Keystone's instructions for Ubuntu instead of Red Hat, `git diff-files` instead of
 `git diff-tree`, and version 5 of a contract instead of the current one. LinkGuard offered all five for approval and
@@ -170,14 +172,17 @@ and a page's title can still be shown, in quotation marks, as what the page call
 explanation cannot approve or change anything.
 
 ### What was changed after the test
-Three things the test showed, all in the part the rules write. On all 229 links, what the model is shown and the measured
-share of wording are the same as in the test.
+Five things, all in the part the rules write. On all 229 links, what the model is shown and the measured share of wording
+are the same as in the test.
 - Both false doubts were about a page that had been rewritten under its old title. When the titles are the same, the model
   is no longer asked, and the text says that the titles are the same. None of the 63 wrong pages had exactly the title of
   the original, though one came close. That would give 48 of 63 and 0 of 8, but these are no longer unseen links.
 - A version mark in a title, such as "V5", now counts as a changed title.
 - When a number, a "must" or a "not" changed, one such passage is quoted. 7 of the 14 quotes in the test were of no use:
   5 only showed the new number of a heading, 2 were program code. Both kinds are left out now.
+- A page that LinkGuard had turned down was still called "the suggested page". Now the text says that nothing convincing
+  was found, as the review screen does, and speaks of the closest page LinkGuard found.
+- When only part of a title changed, the text could quote a fragment, such as "Book a". It gives the whole title then.
 
 ### Why this model?
 Six models that fit a laptop, all under the Apache 2.0 licence, on the same 21 practice links with the final wording, one

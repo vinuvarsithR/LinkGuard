@@ -212,6 +212,7 @@ def test_a_changed_title_is_pointed_out():
     assert said("Leave policy India", "Leave policy Germany") == "The title now says “Germany” instead of “India”."
     assert said("Travel policy 2019 - ACME", "Travel policy 2026 - ACME") == "The title now says “2026” instead of “2019”."
     assert said("Travel policy", "Travel policy (archived)") == "Its title is now “Travel policy (archived)”."
+    assert said("Desk booking", "Book a desk") == "Its title is now “Book a desk”."          # not: “Book a” instead of “booking”
     assert said("Chapter 3. Travel", "Chapter 5. Travel") == said("ACME: Travel policy", "Travel policy") == ""
     assert said("Leave agreement", "Leave agreement V5") == "Its title is now “Leave agreement V5”."
     assert said("Travel policy", "Parking permits", PARKING) == ""          # another page: both are described anyway
@@ -228,6 +229,44 @@ def test_the_same_title_outweighs_the_models_doubt():
     assert "same title" not in t and E.DIFFERENT in t
     t = text(state(PARKING, "Travel policy"))                   # without the model both titles are given anyway
     assert t.count("“Travel policy”") == 2 and "same title" not in t
+
+
+@pytest.mark.parametrize("llm", [None, Stand_in(new="parking permits and the garage.", same=0.1)])
+def test_a_page_that_was_turned_down_is_not_called_a_suggestion(llm):
+    """The review screen says "Nothing convincing was found" for such a link: the text has to say the same."""
+    nothing = "LinkGuard found no convincing replacement, so someone has to look for the right address."
+    weak = state(PARKING, "Parking permits", bucket="MANUAL")
+    t = text(weak, llm)
+    assert nothing in t and "suggested page" not in t and "before you decide" not in t
+    assert "The closest page LinkGuard found is " + ("about parking permits" if llm else "called “Parking permits”") in t
+    assert (E.DIFFERENT in t) == bool(llm) and "None of the original's sentences are on that page." in t
+    t = text(state(bucket="MANUAL"), llm)                       # mostly the same text, but not certain enough
+    assert nothing in t and "The closest page LinkGuard found has the same text with some changes" in t
+    assert t.endswith("It may still be the right one, so open it to compare.")
+    # another page is offered: then something was found, and this one is only one of those looked at
+    good = state(url="https://intranet.example/hr/travel")
+    good["remedies"][OLD]["candidates"] += weak["remedies"][OLD]["candidates"]
+    assert "suggested page" in text(good, llm) and "turned it down" not in text(good, llm)
+    t = text(good, llm, NEW)
+    assert "LinkGuard also looked at this page and turned it down." in t and "no convincing" not in t and "suggested page" not in t
+    assert "That page is " in t
+
+
+def test_a_moved_link_names_the_archived_copy_and_a_new_page_it_is_not_sure_about():
+    copy_of_it = state(source="wayback", url="https://web.archive.org/web/2019/x")["remedies"][OLD]["candidates"][0]
+    unsure = "LinkGuard is not sure enough that the new page is the same one."
+    st = state(label="REDIRECT_OK", source="permanent_redirect", bucket="AUTO")
+    st["remedies"][OLD]["candidates"].append(copy_of_it)
+    assert "permanent move" in text(st) and "archived copy" not in text(st)
+    t = text(st, url=copy_of_it["url"])                         # the other choice on the review screen
+    assert "still works" in t and "The suggestion is an archived copy of the original page, saved on 2 May 2019." in t
+    assert "permanent move" not in t and unsure not in t
+    st = state(PARKING, "Parking permits", label="REDIRECT_OK", source="permanent_redirect", bucket="MANUAL")
+    t = text(st)
+    assert "still works" in t and "The page it opens now is " in t and "suggested page" not in t
+    assert t.endswith("LinkGuard does not suggest this address, because it is not sure enough that this is the same page.")
+    st["remedies"][OLD]["candidates"].insert(0, copy_of_it)
+    assert f"{unsure} The suggestion is an archived copy" in text(st)
 
 
 def test_special_cases_are_explained():

@@ -54,7 +54,11 @@ def facts_for(state: dict, key: str, url: str = "") -> dict:
          "link_text": occ.get("anchor_text", ""), "looked": key in state.get("remedies", {}),
          "typed": bool(url and c is None), "suggested": c is not None}
     if c:
-        f.update({"source": c["source"], "bucket": c["bucket"], "unverified": bool(c.get("unverified")),
+        turned_down = [x for x in cands if x["bucket"] == "MANUAL"]
+        f.update({"source": c["source"], "bucket": c["bucket"], "turned_down": c in turned_down,
+                  "others": len(turned_down) < len(cands),      # is at least one page offered?
+                  "unsure_move": r["label"] == "REDIRECT_OK" and bool(turned_down),
+                  "unverified": bool(c.get("unverified")),
                   "title": c.get("title", ""), "title_sim": c.get("title_sim", 0),
                   "blocked": c.get("status_label") == "BLOCKED", "ambiguous": bool(c.get("ambiguous")),
                   "temporary": any("Temporary redirect" in x for x in c.get("reasons", [])),
@@ -149,16 +153,20 @@ def found_text(f: dict) -> str:
         if f["group"] in ("broken", "wrong") and (f["looked"] or f["label"] == "INVALID_URL"):
             return "LinkGuard found no replacement to suggest, so someone has to look for the right address."
         return ""
-    if f["label"] == "REDIRECT_OK":
+    if f["label"] == "REDIRECT_OK" and f["source"] != "wayback":
         return ("The site marks this as a temporary move, so the address may change again." if f["temporary"]
                 else "The site marks this as a permanent move.")
+    if f["turned_down"]:
+        return ("LinkGuard also looked at this page and turned it down." if f["others"] else
+                "LinkGuard found no convincing replacement, so someone has to look for the right address.")
     if f["source"] == "local_file" and f["ambiguous"]:
         return "LinkGuard found several files with this name in other folders, and this is only one of them."
     if f["source"] == "local_file" and f["title_sim"] < 0.99:
         return "LinkGuard found a file with a similar name in the folder."
+    text = FOUND.get(f["source"], "")
     if f["source"] == "wayback" and f["compare"].get("saved"):
-        return f"The suggestion is an archived copy of the original page, saved on {_date(f['compare']['saved'])}."
-    return FOUND.get(f["source"], "")
+        text = f"{text[:-1]}, saved on {_date(f['compare']['saved'])}."
+    return ("LinkGuard is not sure enough that the new page is the same one. " if f["unsure_move"] else "") + text
 
 
 def _date(d: str) -> str:
@@ -169,6 +177,16 @@ def _name(page: dict) -> str:
     return clip(re.sub(r"[“”\"]", "", page.get("title", "")), 110)
 
 
+def new_page(f: dict) -> str:
+    """What to call the page at the new address. Only a page that LinkGuard really offers is a suggestion. One that it
+    turned down (decision MANUAL) is described too, because it may help whoever looks for the right one."""
+    if not f["turned_down"]:
+        return "The suggested page"
+    if f["label"] == "REDIRECT_OK":
+        return "The page it opens now"
+    return "That page" if f["others"] else "The closest page LinkGuard found"
+
+
 def old_text(f: dict) -> str:
     t = _name(f["compare"].get("old", {}))
     return f"The original page was called “{t}”." if t else ""
@@ -176,7 +194,7 @@ def old_text(f: dict) -> str:
 
 def new_text(f: dict) -> str:
     t = _name(f["compare"].get("new", {}))
-    return f"The suggested page is called “{t}”." if t else ""
+    return f"{new_page(f)} is called “{t}”." if t else ""
 
 
 def share_text(f: dict) -> str:
@@ -189,14 +207,15 @@ def share_text(f: dict) -> str:
         return "The original has too few full sentences to compare the two pages closely."
     if k >= SAME_PAGE:
         if k >= 0.995 and not (c["changed"] or c["added"] or c["removed"]):
-            return "The suggested page has the same text: every sentence of the original is still there."
+            return f"{new_page(f)} has the same text: every sentence of the original is still there."
         about = "nearly all" if k >= 0.97 else f"about {round(k * 100)}%"
-        return f"The suggested page has the same text with some changes: {about} of the original's wording is still there."
+        return f"{new_page(f)} has the same text with some changes: {about} of the original's wording is still there."
+    where = "that page" if f["turned_down"] else "the suggested page"
     if k == 0:
-        return "None of the original's sentences are on the suggested page."
+        return f"None of the original's sentences are on {where}."
     if k < FEW:
-        return "Almost none of the original's wording is on the suggested page."
-    return f"Only about {round(k * 100)}% of the original's wording is on the suggested page."
+        return f"Almost none of the original's wording is on {where}."
+    return f"Only about {round(k * 100)}% of the original's wording is on {where}."
 
 
 PROGRAM = re.compile(r"[={}<>\\|]|\w\(\)|::|(?:^|\s)(?:\$\s|--\w)")
@@ -225,7 +244,8 @@ def title_text(f: dict) -> str:
     added = " ".join(sum(come, []))
     if not content_words(added) and not re.search(r"\d", added):         # "V5" counts, "of the" does not
         return ""                                            # the same words, or some left out
-    if len(gone) == len(come) == 1 and max(len(gone[0]), len(come[0])) <= 4:
+    if len(gone) == len(come) == 1 and max(len(gone[0]), len(come[0])) <= 4 and \
+            not any(w.lower() in STOP for part in (gone[0], come[0]) for w in (part[0], part[-1])):
         return f"The title now says “{' '.join(come[0])}” instead of “{' '.join(gone[0])}”."
     return f"Its title is now “{_name(f['compare']['new'])}”."
 
@@ -282,6 +302,10 @@ def look_text(f: dict) -> str:
     """What only a person can settle for this suggestion ("" when there is nothing special about it)."""
     if not f["suggested"]:
         return ""
+    if f["turned_down"]:
+        if f["label"] == "REDIRECT_OK":
+            return "LinkGuard does not suggest this address, because it is not sure enough that this is the same page."
+        return "It may still be the right one, so open it to compare." if (f["compare"].get("kept") or 0) >= SAME_PAGE else ""
     if f["source"] == "wayback":
         return "An archived copy stays as it was on that day and is never updated."
     if f["source"] == "library":
@@ -453,8 +477,9 @@ DIFFERENT = "The two pages look like they are about different subjects."
 
 
 def explain(f: dict, llm: LocalLLM | None = None, cancelled: Callable[[], bool] = lambda: False) -> Iterator[dict]:
-    """Yields {"text": one or more whole sentences, "by": "rules" or "model"} in reading order. When a sentence of the
-    model was not used, the rules' sentence that replaces it also carries {"dropped": the sentence, "why": the reason}."""
+    """Yields {"text": one or more whole sentences, "by": "rules" or "model"} in reading order. A sentence of the model
+    also carries {"said": its own words}. When one was not used, the rules' sentence that replaces it carries
+    {"dropped": the model's sentence, "why": the reason}."""
     yield {"text": " ".join(x for x in (problem_text(f), found_text(f)) if x), "by": "rules"}
     if not f["suggested"]:
         return
@@ -480,8 +505,9 @@ def explain(f: dict, llm: LocalLLM | None = None, cancelled: Callable[[], bool] 
                 why = check(sentence, pages[side], start)
                 if why:
                     piece.update(dropped=sentence, why=why)
-                else:
-                    piece = {"text": sentence, "by": "model"}
+                else:                                # the start of the sentence is ours: "The suggested page is about"
+                    shown = sentence if side == "old" else f"{new_page(f)} is about{sentence[len(NEW):]}"
+                    piece = {"text": shown, "by": "model", "said": sentence}
             except Exception as e:                   # no memory, a damaged file, ...: the rules carry on alone
                 llm, turns = None, []
                 piece["why"] = f"error: {type(e).__name__}: {e}"
