@@ -50,6 +50,14 @@ def clean_text(value, field: str, what: str, max_len: int = 120, required: bool 
     return v
 
 
+def clean_id(value, field: str, what: str) -> str:
+    """A tenant or client ID: a GUID, or a domain name for the tenant. It becomes part of an address, so nothing else."""
+    v = str(value or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{2,100}", v):
+        raise Problem(f"Enter {what} from Entra", field=field)
+    return v
+
+
 def as_bool(value) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "on")

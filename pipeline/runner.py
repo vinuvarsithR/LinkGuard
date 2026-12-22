@@ -5,12 +5,13 @@ import json
 import queue
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .extract import crawl
-from .check import Checker, classify, LABELS
-from .remedy import remediate, decide
+from .check import Checker, CheckResult, classify, LABELS
+from .remedy import remediate, decide, forget_files
 from .writeback import write_report, apply_changes
 from .check import local_target
 
@@ -61,7 +62,7 @@ class Run:
         "form.md" in docs/ and "../form.md" in docs/sub/ are the same one. The key is the target's path relative
         to the scanned folder (fragment and query cut off); targets outside the folder keep their full path."""
         import os
-        target = local_target(o["url"], str(Path(o["doc_path"]).parent))
+        target = local_target(o["url"], str(Path(o["doc_path"]).parent), self.checker.scope)
         full = Path(os.path.normpath(os.path.abspath(target)))
         try:
             rel = full.relative_to(Path(os.path.abspath(self.folder)))
@@ -91,7 +92,6 @@ class Run:
         except Exception as e:
             message = getattr(e, "detail", "")      # a sentence written for people (team.common.Problem)
             if not message:
-                import traceback
                 traceback.print_exc()
                 message = f"{type(e).__name__}: {e}"
             self.state["error"] = message
@@ -116,6 +116,7 @@ class Run:
         if self.prepare is not None:
             self.prepare(self)
         self.emit("stage", {"stage": "extract", "status": "running"})
+        forget_files(self.folder)
         doc_dates = {}
         cached_docs = 0
         for doc in crawl(self.folder, cache=self.linkdb, workers=self.extract_workers):
@@ -130,6 +131,7 @@ class Run:
                 self.emit("progress", {"stage": "extract", "done": len(st["documents"]), "total": 0})
             for occ in doc.links:
                 d = occ.to_dict()
+                d["doc_name"] = about["name"]
                 if d["link_type"] == "local_file":
                     d["key"] = self.local_key(d)
                 d["id"] = len(st["occurrences"])
@@ -149,15 +151,26 @@ class Run:
         # 2. detect
         self.emit("stage", {"stage": "detect", "status": "running"})
 
+        def shared(o) -> bool:
+            """May other scans use this answer? Not for local links: they depend on the document's folder. Not for links
+            into a connected library either: asking it again is quick, and a document may have moved a minute ago."""
+            return (self.linkdb is not None and o.get("link_type") == "web"
+                    and not self.checker.library_of(o["url"]))
+
         def check_one(o):
-            # local links depend on the document's folder, so only web results are shared between scans
-            if self.linkdb is not None and o["link_type"] == "web":
+            if shared(o):
                 hit = self.linkdb.get_check(o["key"], self.check_age)
                 if hit is not None:
                     return hit
             doc_dir = str(Path(o["doc_path"]).parent)
-            r = classify(self.checker, o["key"], o["url"], o["link_type"], doc_dir, doc_dates.get(o["key"], "")).to_dict()
-            if self.linkdb is not None and o["link_type"] == "web":
+            try:
+                r = classify(self.checker, o["key"], o["url"], o["link_type"], doc_dir, doc_dates.get(o["key"], "")).to_dict()
+            except Exception as e:       # never let one link stop the run
+                traceback.print_exc()
+                return CheckResult(key=o["key"], url=o["url"], label="NOT_CHECKED", name=LABELS["NOT_CHECKED"][0],
+                                   group="unknown", confidence="n/a",
+                                   rule=f"could not be checked ({type(e).__name__})").to_dict()
+            if shared(o):
                 self.linkdb.put_check(o["key"], r)
             return r
 
@@ -228,16 +241,18 @@ class Run:
         self.emit("stage", {"stage": "replace", "status": "running", "count": len(todo)})
         self.emit("stage", {"stage": "verify", "status": "running"})
 
-        from .check import CheckResult
-
         def fix_one(r):
-            web = uniq.get(r["key"], {}).get("link_type") == "web"
-            if self.linkdb is not None and web and ("cached_at" in r or self.remedy_age is not None):
+            keep = shared(uniq.get(r["key"], {}))
+            if keep and ("cached_at" in r or self.remedy_age is not None):
                 hit = self.linkdb.get_remedy(r["key"], r["label"], self.remedy_age)
                 if hit is not None:
                     return r["key"], hit
-            key, cands = _fix(r)
-            if self.linkdb is not None and web:
+            try:
+                key, cands = _fix(r)
+            except Exception:            # never let one link stop the run: this one is left to a person
+                traceback.print_exc()
+                return r["key"], []
+            if keep:
                 self.linkdb.put_remedy(key, r["label"], cands)
             return key, cands
 

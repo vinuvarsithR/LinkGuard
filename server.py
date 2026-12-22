@@ -26,6 +26,7 @@ from pipeline.netconfig import checker_network_kwargs, is_shared_host, status as
 from team.access import Identity
 from team.api import Team
 from team.common import Problem, plural
+from team.library import Library
 
 ROOT = Path(__file__).parent
 WORK = Path(os.environ.get("LINKGUARD_WORKSPACE") or ROOT / "workspace")
@@ -103,6 +104,7 @@ def get_run(run_id: str) -> Run:
             d = RUNS / Path(run_id).name
             if (d / "results.json").exists():
                 run = Run.load(d)
+                run.originals_in = library_of(run)
         if run is None:
             raise HTTPException(404, "run not found")
         keep_run(run)
@@ -115,6 +117,11 @@ def keep_run(run: Run):
     runs[run.id] = run
     for old in [r for r in runs.values() if r.done][:-KEEP_OPEN]:
         del runs[old.id]
+
+
+def library_of(run: Run) -> Library | None:
+    """For a scan of a connected SharePoint or Drive library: what puts approved fixes back there."""
+    return Library(team, run) if (run.state.get("source") or {}).get("connection_id") else None
 
 
 def folder_allowed(folder: Path) -> bool:
@@ -203,27 +210,42 @@ def launch_scan(mode: str, folder: Path, private: bool, started_by: dict, source
         run_kw["animate"] = True
     else:
         kw = dict(timeout_read=12.0, retries=1, snapshots=get_store("snapshots"), private=private,
-                  internal_domains=tuple(SETTINGS.get("internal_domains", [])),
+                  internal_domains=tuple(SETTINGS.get("internal_domains", [])), libraries=team.connections.links(),
                   **checker_network_kwargs(SETTINGS, SHARED))
         run_kw.update(workers=int(SETTINGS.get("check_workers", 16)), linkdb=get_linkdb(),
                       extract_workers=max(1, (os.cpu_count() or 2) - 1))
+    if (source or {}).get("connection_id"):
+        kw["scope"] = folder
     kw["models"] = get_models()
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run = Run(run_id, folder, RUNS, kw, info={"source": source or {"type": "folder", "name": str(folder)},
                                               "started_by": started_by}, **run_kw)
+    run.originals_in = library_of(run)
     with _runs_lock:
         keep_run(run)
     run.start()
     return run
 
 
+def launch_library(connection_id, private: bool, started_by: dict, **run_kw) -> Run:
+    """Scan a connected SharePoint or Drive library: first bring our copy of it up to date, then scan that."""
+    c = team.connections.get(connection_id)
+    scan = team.connections.scan(c)
+    return launch_scan("live", scan.folder, private, started_by,
+                       {"type": c["type"], "name": c["name"], "connection_id": c["id"]},
+                       prepare=scan.prepare, describe=scan.describe, **run_kw)
+
+
 def launch_scheduled(s: dict) -> Run:
     """Start the scan of a schedule (team/schedules.py). It checks every link itself instead of believing yesterday's
     answers, looks twice before it reports a site as down, but does not search again for replacements it found lately."""
+    by = {"name": s["name"], "kind": "schedule", "schedule_id": s["id"]}
+    how = dict(second_look=600, check_age=1800, remedy_age=7 * 86400)
+    if s["source"]["type"] == "connection":
+        return launch_library(s["source"]["connection_id"], s["private"], by, **how)
     folder = Path(s["source"]["folder"])
     check_folder(folder)
-    return launch_scan("live", folder, s["private"], {"name": s["name"], "kind": "schedule", "schedule_id": s["id"]},
-                       second_look=600, check_age=1800, remedy_age=7 * 86400)
+    return launch_scan("live", folder, s["private"], by, **how)
 
 
 def check_folder(folder: Path, who: Identity | None = None):
@@ -242,10 +264,12 @@ def check_folder(folder: Path, who: Identity | None = None):
 async def start_run(req: Request):
     body = await req.json()
     who = req.state.who
-    mode = body.get("mode", "demo")
-    source = None
-    if mode == "demo":
-        folder, source = DEMO_DOCS, {"type": "demo", "name": "Demo sites"}
+    mode, private = body.get("mode", "demo"), bool(body.get("private", SETTINGS["private"]))
+    by, source = {"name": who.name, "kind": "person"}, None
+    if mode == "connection":
+        run = launch_library(body.get("connection_id"), private, by)
+    elif mode == "demo":
+        run = launch_scan(mode, DEMO_DOCS, private, by, {"type": "demo", "name": "Demo sites"})
     else:
         folder = Path(body.get("folder") or "").expanduser()
         if folder.is_dir() and folder.resolve().is_relative_to(UPLOADS.resolve()):
@@ -253,10 +277,9 @@ async def start_run(req: Request):
             source = {"type": "upload", "name": names[0] if len(names) == 1 else f"{len(names)} uploaded files"}
         else:
             check_folder(folder, who)
-    run = launch_scan(mode, folder, bool(body.get("private", SETTINGS["private"])),
-                      {"name": who.name, "kind": "person"}, source)
+        run = launch_scan(mode, folder, private, by, source)
     team.db.log(who, "scan.started", f"Started a scan of {run.state['source']['name']}", run.id)
-    return {"run_id": run.id, "folder": str(folder), "mode": mode}
+    return {"run_id": run.id, "folder": str(run.folder), "mode": mode}
 
 
 @app.get("/api/events/{run_id}")
@@ -317,7 +340,10 @@ async def apply(run_id: str, req: Request):
 
 def _replace_allowed(run: Run):
     """Changing the real files is on by default on a laptop. On a shared server it must be switched on with
-    "allow_replace_originals": true, and the scanned folder must be inside allowed_roots."""
+    "allow_replace_originals": true, and the scanned folder must be inside allowed_roots. For a connected library
+    an admin decides it for each connection (allow_write)."""
+    if isinstance(run.originals_in, Library):
+        return run.originals_in.check_writing()
     allowed = SETTINGS.get("allow_replace_originals")
     if allowed is None:
         allowed = not SHARED

@@ -1,6 +1,7 @@
 """Part 2: check each unique URL and give it one status label (rules only)."""
 from __future__ import annotations
 
+import os
 import random
 import re
 import socket
@@ -52,6 +53,10 @@ LABELS = {
 CONNECTIVITY_PROBES = ("https://www.google.com/generate_204", "https://www.cloudflare.com/cdn-cgi/trace",
                        "https://www.msftconnecttest.com/connecttest.txt")
 NETWORK_LABELS = {"DNS_FAILURE", "CONNECTION_FAILURE", "TIMEOUT"}
+
+# Ending up at one of these means "sign in first": the page behind it was not seen, so nothing is known about the link.
+SIGN_IN_HOSTS = re.compile(r"login\.(microsoftonline\.(com|us)|live\.com|windows\.net)|accounts\.google\.com|"
+                           r"[\w.-]+\.(okta|oktapreview|onelogin|auth0)\.com")
 
 NOT_FOUND_WORDS = re.compile(
     r"(page not found|404 not found|error 404|\b404\b.*not found|page (?:you requested )?(?:could not|cannot|can't) be found|"
@@ -264,12 +269,17 @@ class Checker:
     def __init__(self, timeout_read=10.0, retries=1, wayback_base="https://archive.org",
                  wayback_web="https://web.archive.org", per_host=2, use_wayback=True,
                  snapshots=None, private=False, internal_domains=(), models=None,
-                 check_network=True, connectivity_probes=None, offline_wait=60.0, guard=None, renderer=None):
+                 check_network=True, connectivity_probes=None, offline_wait=60.0, guard=None, renderer=None,
+                 libraries=(), scope: Path | None = None):
         """check_network: before calling a site dead because it cannot be reached, make sure our own
         connection works (connectivity_probes, or any other site answering a moment ago). If it does not,
         wait up to offline_wait seconds for it to come back, then give up with label OFFLINE (never cached).
         guard: pipeline.netguard.AddressGuard that refuses private/internal addresses (shared servers).
-        renderer: pipeline.render.Renderer for pages that only show content after running JavaScript."""
+        renderer: pipeline.render.Renderer for pages that only show content after running JavaScript.
+        libraries: connected SharePoint / Google Drive libraries (team/connections.py: LibraryLinks). They answer for
+        their own addresses, which a visitor who is not signed in could not open.
+        scope: set when the scanned folder is a copy of such a library: links between its documents are only looked up
+        inside this folder, because the rest of this computer has nothing to do with them."""
         self.timeout = httpx.Timeout(connect=5.0, read=timeout_read, write=5.0, pool=30.0)
         self.retries = retries
         self.wayback_base = wayback_base.rstrip("/")
@@ -297,6 +307,8 @@ class Checker:
         self.offline_seen = 0
         self.guard = guard
         self.renderer = renderer
+        self.libraries = tuple(libraries)
+        self.scope = scope
         hooks = {"request": [guard.check_request]} if guard is not None else {}
         self.client = httpx.Client(headers={"User-Agent": UA, "Accept": "*/*"},
                                    timeout=self.timeout, follow_redirects=False, verify=True,
@@ -464,7 +476,14 @@ class Checker:
             return True
         if self.private:
             return False
-        return not is_internal(url, self.internal_domains)
+        return not is_internal(url, self.internal_domains) and not self.library_of(url)
+
+    def library_of(self, url: str) -> list:
+        """The connected libraries this address may belong to."""
+        try:
+            return [lib for lib in self.libraries if lib.owns(url)]
+        except ValueError:               # not a real address
+            return []
 
     def reference(self, url: str, timestamp: str = "") -> dict:
         """Best copy of the page as the author linked it: our own snapshot first, archive.org second."""
@@ -537,15 +556,26 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if ltype in ("mailto", "internal", "other"):
         return res("NOT_CHECKED", f"{ltype} link: recorded, not fetched", "n/a")
     if ltype == "local_file":
-        target = local_target(url, doc_dir)
+        target = local_target(url, doc_dir, ck.scope)
         p = unquote(url.replace("file:///", "").replace("file://", ""))
-        if target.exists():
+        if ck.scope is not None and not _is_below(target, ck.scope):
+            return res("NOT_CHECKED", "leads out of the connected library, so it was not checked", "n/a")
+        if target.exists() or ck.scope is not None and _in_any_case(target, ck.scope):
             return res("OK", f"local file exists: {target.name}", "high")
         return res("LOCAL_MISSING", f"local file not found: {p}", "high")
 
-    sp = urlsplit(url)
-    if not sp.scheme or not sp.hostname or " " in url:
+    try:
+        sp = urlsplit(url)
+        sp.port                          # raises for "http://a.example:abc/"
+    except ValueError:
+        sp = None
+    if sp is None or not sp.scheme or not sp.hostname or " " in url:
         return res("INVALID_URL", "address cannot be parsed or has no host", "high")
+
+    for lib in ck.library_of(url):
+        found = lib.look(url)
+        if found:
+            return res(found[0], found[1], "high")
 
     f = ck.fetch(url)
     if f.error and _network_error(f.error) and not ck.network_ok():
@@ -591,6 +621,9 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
         return res("SERVER_ERROR", f"server error {f.status}", "medium", f)
     if not (200 <= f.status < 300):
         return res("HARD_BROKEN", f"unexpected status {f.status}", "medium", f)
+
+    if SIGN_IN_HOSTS.fullmatch(host_of(f.final_url)) and host_of(f.final_url) != host_of(url):
+        return res("BLOCKED", "only opens after signing in; needs a person", "unknown", f)
 
     if f.js_shell:
         return res("BLOCKED", "page is drawn by JavaScript and no browser was available to read it "
@@ -660,15 +693,34 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
 
 
-def local_target(url: str, doc_dir: str) -> Path:
+def local_target(url: str, doc_dir: str, scope: Path | None = None) -> Path:
     """The file a relative or file: link points at, from the document's folder. "setup.md#install" and
-    "form.pdf?v=2" point at setup.md and form.pdf (unless a file with the full name really exists)."""
+    "form.pdf?v=2" point at setup.md and form.pdf (unless a file with the full name really exists).
+    With a scope, files outside that folder are not even looked at."""
     p = unquote(url.replace("file:///", "").replace("file://", ""))
     full = Path(p) if Path(p).is_absolute() else Path(doc_dir) / p
-    if full.exists():
+    if (scope is None or _is_below(full, scope)) and full.exists():
         return full
     bare = re.split(r"[#?]", p, maxsplit=1)[0] or p
     return Path(bare) if Path(bare).is_absolute() else Path(doc_dir) / bare
+
+
+def _is_below(path: Path, folder: Path) -> bool:
+    """Is this path inside the folder? Decided by its text alone: nothing on the disk is touched."""
+    return Path(os.path.abspath(path)).is_relative_to(os.path.abspath(folder))
+
+
+def _in_any_case(path: Path, folder: Path) -> bool:
+    """SharePoint and Windows open Policies/leave.docx for a link to policies/Leave.docx; Linux would not find it."""
+    at = Path(os.path.abspath(folder))
+    for part in Path(os.path.abspath(path)).relative_to(at).parts:
+        if not (at / part).exists():
+            try:
+                part = next(p.name for p in at.iterdir() if p.name.casefold() == part.casefold())
+            except (OSError, StopIteration):
+                return False
+        at = at / part
+    return True
 
 
 def _network_error(err: str) -> bool:

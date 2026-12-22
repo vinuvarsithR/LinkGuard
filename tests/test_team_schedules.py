@@ -378,7 +378,7 @@ def test_a_daily_scan_does_not_believe_yesterdays_answers(site, docs):
     real = server.launch_scan
     server.launch_scan = lambda *a, **k: seen.update(k)
     try:
-        server.launch_scheduled({"id": 1, "name": "x", "private": False, "source": {"folder": str(docs)}})
+        server.launch_scheduled({"id": 1, "name": "x", "private": False, "source": {"type": "folder", "folder": str(docs)}})
     finally:
         server.launch_scan = real
     assert db.get_check("https://a.example/x", seen["check_age"]) is None

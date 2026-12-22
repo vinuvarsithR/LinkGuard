@@ -399,3 +399,24 @@ def test_two_spellings_of_the_same_file_are_one_link(tmp_path):
     (docs / "sub" / "page.md").write_text("[form](../form.md)\n", encoding="utf-8")
     st = _scan(docs, tmp_path / "out").state
     assert list(st["results"]) == ["file:form.md"] and st["counts"]["file:form.md"] == 2
+
+
+def test_one_strange_address_does_not_stop_the_scan(tmp_path, monkeypatch):
+    from pipeline import check, runner
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("[x](http://[bad) [p](https://a.example:99999/x) [q](http://a.example:abc/) [ok](b.md) [z](c.md)")
+    (docs / "b.md").write_text("nothing")
+    real = check.classify
+
+    def classify(ck, key, url, *a, **k):
+        if url == "c.md":
+            raise RuntimeError("a bug")
+        return real(ck, key, url, *a, **k)
+    monkeypatch.setattr(runner, "classify", classify)
+    run = runner.Run("r", docs, tmp_path / "runs", dict(use_wayback=False, private=True, check_network=False))
+    run._run()
+    assert "error" not in run.state
+    assert {r["url"]: r["label"] for r in run.state["results"].values()} == {
+        "http://[bad": "INVALID_URL", "https://a.example:99999/x": "INVALID_URL", "http://a.example:abc/": "INVALID_URL",
+        "b.md": "OK", "c.md": "NOT_CHECKED"}

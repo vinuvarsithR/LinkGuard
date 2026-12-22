@@ -14,8 +14,9 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from .common import Problem, clean_email, clean_text, plural
-from .graph import Graph, error_of, refusal
+from .common import Problem, clean_email, clean_id, clean_text, plural
+from .graph import Graph
+from .web import error_of
 
 KEY = "email"                       # in the settings table
 TIMEOUT = 20                        # seconds for each step of talking to the mail server
@@ -127,14 +128,6 @@ def clean_host(value) -> str:
     if not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?|\[?[0-9a-f:]+\]?", v):
         raise Problem("Enter the mail server's name, such as smtp.gmail.com", field="host")
     return v.strip("[]")
-
-
-def clean_id(value, field: str, what: str) -> str:
-    """A tenant or client ID: a GUID, or a domain name for the tenant. It becomes part of an address, so nothing else."""
-    v = str(value or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{2,100}", v):
-        raise Problem(f"Enter {what} from Entra", field=field)
-    return v
 
 
 def clean_sender(value) -> str:
@@ -258,7 +251,7 @@ def _by_graph(s: dict, secret: str, m: EmailMessage) -> str:
                       "Mail.Send, with admin consent.", status=502, field="mailbox")
     if r.status_code == 404 or code in ("ErrorInvalidUser", "MailboxNotEnabledForRESTAPI"):
         raise Problem(f"There is no mailbox {s['mailbox']} in this organisation.", status=502, field="mailbox")
-    raise refusal(r)
+    raise g.refusal(r)
 
 
 # ---------------------------------------------------------------- the messages

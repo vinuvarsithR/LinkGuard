@@ -159,6 +159,12 @@ class Store:
         with self._lock:
             return self._db.execute(sql, args)
 
+    def many(self, sql: str, rows: list[tuple]):
+        """The same statement for many rows, a thousand at a time so that others get their turn in between."""
+        for i in range(0, len(rows), 1000):
+            with self.tx():
+                self._db.executemany(sql, rows[i:i + 1000])
+
     @contextmanager
     def tx(self):
         """All statements inside happen together or not at all, also when the command line tool is running too."""

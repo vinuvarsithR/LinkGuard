@@ -12,7 +12,8 @@ from fastapi.responses import JSONResponse
 
 from .access import COOKIE, Gate, Identity
 from .accounts import LINK_HOURS, SESSION_DAYS, Accounts, new_setup_code
-from .common import Problem, as_bool, clean_email, iso
+from .common import Problem, as_bool, clean_email, iso, plural
+from .connections import Connections
 from .mail import Mail, clean_public_url, link_message, test_message
 from .scheduler import Scheduler
 from .schedules import Schedules, clean_timing, in_words, next_run
@@ -54,6 +55,10 @@ class Team:
     def schedules(self) -> Schedules:
         return Schedules(self.db)
 
+    @property
+    def connections(self) -> Connections:
+        return Connections(self)
+
     def setup_code(self) -> str:
         """The code that lets someone create the first admin on a server that has no accounts yet."""
         with self._lock:
@@ -88,7 +93,7 @@ class Team:
         app.middleware("http")(self.gate)
         app.add_exception_handler(Problem, _problem)
         app.add_exception_handler(RequestValidationError, _not_understood)
-        for routes in (account_routes, email_routes, schedule_routes):
+        for routes in (account_routes, email_routes, connection_routes, schedule_routes):
             app.include_router(routes(self))
 
     def send_link(self, u: dict, token: str, invited_by: str = ""):
@@ -309,15 +314,64 @@ def email_routes(team: Team) -> APIRouter:
     return r
 
 
+# ---------------------------------------------------------------- SharePoint and Google Drive (admin)
+
+def connection_routes(team: Team) -> APIRouter:
+    r = APIRouter(prefix="/api/connections")
+
+    def may_write(c: dict) -> str:
+        return "it may save fixes there" if c["allow_write"] else "read only"
+
+    @r.get("")
+    def show_all(request: Request):
+        return [team.connections.public(c, with_settings=request.state.who.may("manage")) for c in team.connections.list()]
+
+    @r.post("")
+    def add(request: Request, body: dict = Body(...)):
+        c = team.connections.save(body)
+        team.db.log(request.state.who, "connection.added",
+                    f"Connected {c['settings']['place']} as {c['name']} ({may_write(c)})")
+        return team.connections.public(c, with_settings=True)
+
+    @r.post("/test")
+    def test(body: dict = Body(...)):
+        return team.connections.test(body)
+
+    @r.patch("/{connection_id}")
+    def change(connection_id: int, request: Request, body: dict = Body(...)):
+        c = team.connections.save(body, connection_id)
+        team.db.log(request.state.who, "connection.changed", f"Changed the connection {c['name']} ({may_write(c)})")
+        return team.connections.public(c, with_settings=True)
+
+    @r.delete("/{connection_id}")
+    def remove(connection_id: int, request: Request):
+        c = team.connections.get(connection_id)
+        team.connections.remove(connection_id)
+        team.db.log(request.state.who, "connection.removed",
+                    f"Removed the connection {c['name']} and LinkGuard's copy of {plural(c['files'], 'document')}")
+        return {"ok": True}
+
+    return r
+
+
 # ---------------------------------------------------------------- schedules
 
 def schedule_routes(team: Team) -> APIRouter:
     r = APIRouter(prefix="/api/schedules")
 
+    def public(s: dict) -> dict:
+        out = team.schedules.public(s)
+        if s["source"]["type"] == "connection":
+            c = team.db.one("SELECT name FROM connections WHERE id=?", s["source"]["connection_id"])
+            out["source"] = {**s["source"], "name": c["name"] if c else ""}
+        return out
+
     def what_to_scan(source, who: Identity) -> dict:
         """The source of a schedule, checked for this person."""
         if not isinstance(source, dict):
             raise Problem("Choose what to scan", field="source")
+        if source.get("type") == "connection":
+            return {"type": "connection", "connection_id": team.connections.get(source.get("connection_id"))["id"]}
         folder = str(source.get("folder") or "").strip()
         if not folder:
             raise Problem("Enter a folder", field="folder")
@@ -327,7 +381,7 @@ def schedule_routes(team: Team) -> APIRouter:
 
     @r.get("")
     def show_all():
-        return [team.schedules.public(s) for s in team.schedules.list()]
+        return [public(s) for s in team.schedules.list()]
 
     @r.post("")
     def add(request: Request, body: dict = Body(...)):
@@ -335,7 +389,7 @@ def schedule_routes(team: Team) -> APIRouter:
         body = {"private": team.settings.get("private", False), **body}
         s = team.schedules.save(body, what_to_scan(body.get("source"), who), by=who.name)
         team.db.log(who, "schedule.added", f"Added the schedule {s['name']} ({in_words(s)})")
-        return team.schedules.public(s)
+        return public(s)
 
     @r.post("/preview")
     def preview(body: dict = Body(...)):
@@ -352,7 +406,7 @@ def schedule_routes(team: Team) -> APIRouter:
         s = team.schedules.save(body, old["source"] if same else what_to_scan(body["source"], who), by=who.name,
                                 schedule_id=schedule_id)
         team.db.log(who, "schedule.changed", f"Changed the schedule {s['name']}")
-        return team.schedules.public(s)
+        return public(s)
 
     @r.delete("/{schedule_id}")
     def remove(schedule_id: int, request: Request):

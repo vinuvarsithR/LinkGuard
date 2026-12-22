@@ -344,7 +344,7 @@ def test_reviewers_only_scan_folders_an_admin_allowed(site, tmp_path, monkeypatc
     ravi = site.person(admin, "reviewer")
     started = []
     monkeypatch.setattr(server, "launch_scan", lambda mode, folder, private, by, source=None, **k: started.append(folder)
-                        or type("R", (), {"id": "r1", "state": {"source": source or {"name": str(folder)}}})())
+                        or type("R", (), {"id": "r1", "folder": folder, "state": {"source": source or {"name": str(folder)}}})())
     docs = tmp_path / "shared" / "hr"
     docs.mkdir(parents=True)
     body = {"mode": "live", "folder": str(docs)}

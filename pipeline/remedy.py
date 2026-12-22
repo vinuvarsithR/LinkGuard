@@ -35,6 +35,7 @@ SOURCE_NAME = {
     "archived_redirect": "Where the old address redirected to (Wayback record)",
     "sitemap": "Found in the site's own sitemap",
     "wayback": "Archived copy (Wayback Machine)",
+    "library": "Same name found elsewhere in the connected library",
 }
 VETO_LABELS = {"SOFT_404", "REDIRECT_HOMEPAGE", "PARKED", "OFF_TOPIC", "REDIRECT_SECTION"}
 
@@ -112,6 +113,12 @@ def _file_index(root: Path, max_age: float = 120.0) -> dict[str, list[Path]]:
                 idx.setdefault(p.name.lower(), []).append(p)
         _FILE_INDEX[key] = (time.time(), idx)
         return idx
+
+
+def forget_files(root: Path):
+    """Look at this folder again: a new scan starts, and files may have moved since the last one."""
+    with _FILE_INDEX_LOCK:
+        _FILE_INDEX.pop(str(Path(root).resolve()), None)
 
 
 def find_local(name: str, root: Path) -> list[Path]:
@@ -250,6 +257,18 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
             c.reasons.append(f"File with {'the same' if c.title_sim >= 0.99 else 'a similar'} name found in the folder")
             cands.append(score_candidate(c))
         return sorted(cands, key=lambda c: c.score, reverse=True)
+
+    # a document of a connected library: only the library can know where it went
+    libraries = ck.library_of(url)
+    if libraries and result.label != "REDIRECT_OK":
+        for address, path in dict.fromkeys(found for lib in libraries for found in lib.moved(url)):
+            c = Candidate(url=address, source="library", source_name=SOURCE_NAME["library"], status_label="OK",
+                          status_name="Working", title=path.rsplit("/", 1)[-1], title_sim=1.0, same_site=True,
+                          bucket="SUGGEST", score=50.0, unverified=True)
+            c.reasons = [f"A document with this name is now at {path}",
+                         "Unverified: the old document is gone, so there is nothing to compare with; check it by hand"]
+            cands.append(c)
+        return cands
 
     # 1) the reference: archived original
     arch = ck.reference(url, doc_date)

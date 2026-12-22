@@ -227,33 +227,34 @@ def apply_changes(run_dir: Path, approved: list[dict], root: Path | None = None)
         src = Path(doc_path)
         entry = manifest.get(doc_path)
         rel = Path(entry["rel"]) if entry else _rel_name(src, root)
-        backup = bak_dir / rel
-        if not backup.exists():
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, backup)
-        dst = out_dir / fixed_name(rel)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if entry is None:
-            entry = manifest[doc_path] = {"rel": rel.as_posix(), "original_sha": sha(backup), "mapping": {}}
-        mapping = dict(entry["mapping"])
-        for it in items:
-            if it.get("clickable"):
-                mapping[it["old_raw"]] = it["new_url"]
-        before = entry["original_sha"]
-        counts = {}
-        error = ""
-        try:
-            if mapping:
-                fixer = fixer_for(src.suffix)
-                if fixer is None:
-                    raise ValueError(f"no writer for {src.suffix} files")
-                tmp = dst.with_name("~part-" + dst.name)
-                counts = fixer(backup, tmp, mapping)
-                tmp.replace(dst)
-        except Exception as e:
-            error = f"{type(e).__name__}: {e}"
-        if not error:
-            entry["mapping"] = mapping
+        backup, dst = bak_dir / rel, out_dir / fixed_name(rel)
+        before, counts, error = "", {}, ""
+        if not backup.exists() and not (src.is_file() and src.stat().st_size):
+            error = "the document was moved or deleted after the scan; scan again"
+        else:
+            if not backup.exists():
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, backup)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if entry is None:
+                entry = manifest[doc_path] = {"rel": rel.as_posix(), "original_sha": sha(backup), "mapping": {}}
+            mapping = dict(entry["mapping"])
+            for it in items:
+                if it.get("clickable"):
+                    mapping[it["old_raw"]] = it["new_url"]
+            before = entry["original_sha"]
+            try:
+                if mapping:
+                    fixer = fixer_for(src.suffix)
+                    if fixer is None:
+                        raise ValueError(f"no writer for {src.suffix} files")
+                    tmp = dst.with_name("~part-" + dst.name)
+                    counts = fixer(backup, tmp, mapping)
+                    tmp.replace(dst)
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+            if not error:
+                entry["mapping"] = mapping
         after = sha(dst) if dst.exists() else ""
         for it in items:
             if not it.get("clickable"):
@@ -310,11 +311,13 @@ def write_report(run_dir: Path, state: dict) -> Path:
                    state["counts"].get(occ["key"], 1), r.get("problem_since", ""),
                    "yes" if r.get("new_problem") else ""]
 
+    # a document of a connected library is known by its address there, not by where our copy of it is
+    place = {d["path"]: d["web_url"] for d in state["documents"] if d.get("web_url")}
     with open(run_dir / "all_links.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["Path"] + hdr)
         for occ in state["occurrences"]:
-            w.writerow([occ["doc_path"]] + row(occ)[1])
+            w.writerow([place.get(occ["doc_path"], occ["doc_path"])] + row(occ)[1])
 
     wb = Workbook()
     ws = wb.active
