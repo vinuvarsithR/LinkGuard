@@ -240,23 +240,48 @@ PAGES = ("library/json library/csv library/pathlib library/re library/logging li
          "tutorial/modules tutorial/controlflow howto/regex howto/sorting howto/logging howto/argparse").split()
 
 
-def cmd_speed(a):
-    """Every second page gets the right replacement (its own newer version), the others the page of their neighbour."""
-    import os
-    import platform
+def manual_pages(site: str) -> list[tuple]:
+    """(old page, new page), each as (title, text). Every second page gets the right replacement (its own newer version),
+    the others the page of their neighbour. Pages are kept in data/explain/speed/, so a second run needs no internet."""
     import httpx
     from pipeline.check import html_title_text
+    keep = ROOT / "data" / "explain" / "speed"
+    keep.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    with httpx.Client(follow_redirects=True, timeout=30) as web:
+        def page(version: str, name: str) -> tuple[str, str] | None:
+            nonlocal failed
+            file, tries, why = keep / f"{version}-{name.replace('/', '-')}.html", 0, "not tried"
+            while not file.exists() and tries < 3 and failed < 5:         # five pages failed: the site is down
+                time.sleep(2 * tries)
+                tries += 1
+                try:
+                    file.write_text(web.get(f"{site}/{version}/{name}.html").raise_for_status().text, encoding="utf-8")
+                except httpx.HTTPError as e:
+                    why = (str(e) or type(e).__name__).splitlines()[0]
+            if file.exists():
+                return html_title_text(file.read_text(encoding="utf-8"), "text/html")
+            print(f"no page {version}/{name}: {why}")
+            failed += 1
+            return None
+        pairs = [(page("3.7", name), page("3.12", PAGES[i - i % 2])) for i, name in enumerate(PAGES)]
+    pairs = [p for p in pairs if all(p)]
+    print(f"{len(pairs)} of {len(PAGES)} pairs of pages from {site}")
+    if len(pairs) < 6:
+        raise SystemExit("Too few to measure anything. Try again later: the pages that did arrive are kept.")
+    return pairs
+
+
+def cmd_speed(a):
+    import os
+    import platform
     from pipeline.compare import compare_pages
     llm = LocalLLM(a.model)
     if not llm.on:
         raise SystemExit(f"model off: {llm.off_reason}")
     if a.threads:
         llm.settings["threads"] = a.threads
-    with httpx.Client(follow_redirects=True, timeout=30) as web:
-        def page(version: str, name: str) -> tuple[str, str]:
-            r = web.get(f"{a.site}/{version}/{name}.html").raise_for_status()
-            return html_title_text(r.text, "text/html")
-        pairs = [(page("3.7", name), page("3.12", PAGES[i - i % 2])) for i, name in enumerate(PAGES)]
+    pairs = manual_pages(a.site)
     t = time.time()
     llm.write([{"role": "user", "content": "Say hello."}], max_tokens=4)
     print(f"{llm.name} on {platform.processor() or platform.machine()}, {platform.system()} {platform.release()}: "

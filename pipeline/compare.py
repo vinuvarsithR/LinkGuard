@@ -27,6 +27,9 @@ WORD = re.compile(r"[^\W_]+(?:[._'-][^\W_]+)*")
 # "see Section 19.2" becoming "see Section 20.2", or footnote [84] becoming [78], is renumbering, not a change
 REFS = re.compile(r"\[\s*\d+\s*\]|\b(?:section|table|chapter|figure|fig\.|appendix|example|part)\s+[A-Z]?\d[\d.]*|"
                   r"^\s*(?:[A-Z]\.)?\d+(?:\.\d+)*\.?\s+(?=[A-Z])", re.I)
+APPENDIX = re.compile(r"\b(?:section|appendix|chapter|table|figure)\s+[A-Z]\.\d[\d.]*", re.I)              # "Section A.2.1"
+NEXT_NUMBER = re.compile(r"(?:\s+(?:next|previous)\s+(?:topic|page|section|chapter)\s+\d+(?:\.\d+)*|"
+                         r"(?<=[.!?)\]])\s+\d{1,2}(?:\.\d+)*|\s+\d+(?:\.\d+){2,})[.\s]*$", re.I)
 NOISE = re.compile(r"\b(cookies?|javascript|toggle navigation|skip to (?:main )?content|all rights reserved|"
                    r"available languages|table of contents|last updated|sign in|log ?in|subscribe)\b", re.I)
 STOP = set("""a about above after again all also am an and any are as at be because been before being below between both
@@ -87,10 +90,16 @@ def _same(x: str, y: str) -> bool:
     return [w for w in x.split() if w not in small] == [w for w in y.split() if w not in small]
 
 
+def without_next_number(s: str) -> str:
+    """'... of uploaded files. [1] 5.1.' -> '... of uploaded files. [1]': page text has no line breaks left, so the number
+    of the next heading ends up at the end of the passage before it. Renumbered headings are not a change worth telling."""
+    return NEXT_NUMBER.sub("", s)
+
+
 def turned(old: str, new: str) -> str:
     """Why a reworded sentence matters: "meaning" ("is disabled" / "is enabled", "may" / "must"), "number" (another
     figure, date or version), or "" when only the wording is different."""
-    x, y = _key(old), _key(new)
+    x, y = (_key(APPENDIX.sub(" ", without_next_number(s))) for s in (old, new))
     if set(x.split()) & TURNS != set(y.split()) & TURNS:
         return "meaning"
     return "number" if _numbers(x) != _numbers(y) else ""

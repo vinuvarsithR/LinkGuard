@@ -24,7 +24,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable, Iterator
 
-from .compare import END, REFS, STOP, clip, content_words, turned
+from .compare import END, REFS, STOP, clip, content_words, turned, without_next_number
 from .llm import LocalLLM, quote
 from .textfmt import squash
 
@@ -199,6 +199,7 @@ def share_text(f: dict) -> str:
     return f"Only about {round(k * 100)}% of the original's wording is on the suggested page."
 
 
+PROGRAM = re.compile(r"[={}<>\\|]|\w\(\)|::|(?:^|\s)(?:\$\s|--\w)")
 _TOKEN = re.compile(r"[^\W_]+(?:['’._/-][^\W_]+)*|_\w+")
 
 
@@ -236,7 +237,7 @@ def change_text(f: dict) -> str:
         return ""
     for old, new in c.get("changed", []):
         if turned(old, new):
-            told = spell_out(old, new)
+            told = spell_out(without_next_number(old), without_next_number(new))
             if told:
                 return told
     return ""
@@ -259,15 +260,18 @@ def spell_out(old: str, new: str, around: int = 9) -> str:
         return ""
 
     def show(text: str) -> str:
+        text = re.sub(r"\s*\[\s*\d+\s*\]", "", text)         # footnote marks
         text = re.sub(r"\s+([.,;:!?)\]])", r"\1", re.sub(r"([(\[])\s+", r"\1", text))
         return re.sub(r"[“”\"`]", "", text).strip(" ,;:-")
 
     tail = re.match(r"\s*[)\]]+", new[b[hi - 1].end():])
     now = show(new[b[lo].start(): b[hi - 1].end() + (tail.end() if tail else 0)])
-    if sum(ch.isalpha() or ch in " ,.'’-" for ch in now) < 0.9 * len(now):
-        return ""                                            # mostly code or a table: quoting it explains nothing
+    if sum(ch.isalpha() or ch in " ,.'’-" for ch in now) < 0.9 * len(now) or PROGRAM.search(now):
+        return ""                                            # program code or a table: quoting it explains nothing
     now = ("… " if lo else "") + now + (" …" if hi < len(b) else "")
     was = [show(old[a[i1].start(): a[i2 - 1].end()]) for _, i1, i2, _, _ in ops if i2 > i1]
+    if any(PROGRAM.search(x) for x in was):
+        return ""
     if not was:
         return f"One passage has something added: it now reads “{now}”."
     said = was[0] if len(was) == 1 else "”, “".join(was[:-1]) + "” and “" + was[-1]

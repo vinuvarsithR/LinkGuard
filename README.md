@@ -135,9 +135,14 @@ python -m pipeline.get_explainer
 ```
 The first line installs the library that runs the model (llama-cpp-python, ready-made, no compiler needed). The second
 downloads Gemma 4 E2B (Google, Apache 2.0 licence) into `models/explainer/` and only keeps it if its checksum is the one
-that was tested. On a computer without internet, copy the file there and run the second line with `--check`.
-The model is loaded at the first explanation and its memory is given back after ten quiet minutes. `"use_explainer":
-false` in `settings.json` turns it off. Another `.gguf` chat model in that folder also works, but it has not been measured.
+that was tested. On a computer without internet, copy the file there and run the second line with `--check`. For Docker,
+build the image with `--build-arg EXPLAINER=1` and mount a `models` folder with that file in its `explainer` subfolder.
+
+The rules' sentences appear at once, the model's follow within a few seconds (typically 3, at most 5 on Claude's test
+machine with 4 cores). The first explanation takes longer, because the model is loaded then; after ten quiet minutes its
+memory is given back. It writes one explanation at a time, so on a shared server people may wait for each other. A finished
+one is kept with the scan. `"use_explainer": false` in `settings.json` turns the model off. Another `.gguf` chat model in
+that folder also works, but the measurements are for this one.
 
 ## Fixed copies, and putting fixes into the real files
 `apply` never touches your files. It writes fixed copies to `workspace/runs/<run id>/fixed/`, keeping each file's

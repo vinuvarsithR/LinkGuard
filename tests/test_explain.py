@@ -188,6 +188,24 @@ def test_rules_alone_say_what_matters():
     assert "None of the original's sentences" in said and "Read the suggested page" in said
 
 
+def test_only_changes_worth_reading_are_quoted():
+    """Page text has no line breaks left, so the number of the next heading sticks to the passage before it."""
+    said = lambda old, new: E.change_text({"compare": {"kept": 0.9, "changed": [[old, new]]}})
+    assert said("Receipts are optional below 20 euros.", "Receipts are required below 20 euros.") == \
+        "One passage that changed: “Receipts are required below 20 euros” (it used to say “optional”)."
+    assert "“14”" in said("Book the hotel at least 14 days before the trip.", "Book the hotel at least 21 days before the trip.")
+    assert "“3.6”" in said("The tool needs at least Python 3.6.", "The tool needs at least Python 3.9.")
+    for old, new in [("The form controls how the files are uploaded.", "The form controls how the files are uploaded. [1] 5.1."),
+                     ("How to choose a good password 4.7.2.", "How to choose a good password 4.6.2."),
+                     ("The rules for the garage (from the old manual) Next topic 8.", "The rules for the garage (from the old manual) 7."),
+                     ("Keep the package tidy (see Section A.2.1).", "Keep the package tidy (see the checklist)."),
+                     ("Then start it with $ python3 report.py and wait.", "Then start it with $ python report.py and wait."),
+                     ("The call accepts set(objs, clear=False) and the keyword.", "The call accepts True and the keyword.")]:
+        assert said(old, new) == "", (old, new)
+    both = said("Pay within 30 days of the trip. [1] 4.1.", "Pay within 14 days of the trip. [1] 5.1.")       # a real change stays
+    assert both == "One passage that changed: “Pay within 14 days of the trip.” (it used to say “30”)."
+
+
 def test_a_changed_title_is_pointed_out():
     """The same template for another country or year is the easiest wrong page to approve."""
     said = lambda old, new, body=TRAVEL: E.title_text({"compare": compare_pages(old, TRAVEL, new, body)})
