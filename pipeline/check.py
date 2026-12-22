@@ -537,8 +537,8 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if ltype in ("mailto", "internal", "other"):
         return res("NOT_CHECKED", f"{ltype} link: recorded, not fetched", "n/a")
     if ltype == "local_file":
+        target = local_target(url, doc_dir)
         p = unquote(url.replace("file:///", "").replace("file://", ""))
-        target = Path(p) if Path(p).is_absolute() else Path(doc_dir) / p
         if target.exists():
             return res("OK", f"local file exists: {target.name}", "high")
         return res("LOCAL_MISSING", f"local file not found: {p}", "high")
@@ -658,6 +658,17 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if not light:
         ck.remember(url, f)
     return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
+
+
+def local_target(url: str, doc_dir: str) -> Path:
+    """The file a relative or file: link points at, from the document's folder. "setup.md#install" and
+    "form.pdf?v=2" point at setup.md and form.pdf (unless a file with the full name really exists)."""
+    p = unquote(url.replace("file:///", "").replace("file://", ""))
+    full = Path(p) if Path(p).is_absolute() else Path(doc_dir) / p
+    if full.exists():
+        return full
+    bare = re.split(r"[#?]", p, maxsplit=1)[0] or p
+    return Path(bare) if Path(bare).is_absolute() else Path(doc_dir) / bare
 
 
 def _network_error(err: str) -> bool:

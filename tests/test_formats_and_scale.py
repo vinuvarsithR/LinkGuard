@@ -185,7 +185,7 @@ def test_cli_scan_and_apply_offline(tmp_path):
     run_dir = next(out.iterdir())
     st = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
     assert st["summary"]["groups"] == {"broken": 1}
-    rem = st["remedies"]["old/syllabus-2021.pdf"]
+    rem = st["remedies"]["file:handouts/old/syllabus-2021.pdf"]
     assert rem["decision"] == "AUTO" and rem["candidates"][0]["url"] == "archive/syllabus-2021.pdf"
     assert st["summary"]["occurrences_to_fix"] == 2
 

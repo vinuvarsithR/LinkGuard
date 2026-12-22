@@ -349,3 +349,53 @@ def test_real_browser_reads_a_javascript_page(tmp_path):
     finally:
         r.close()
         srv.shutdown()
+
+
+# ---------------------------------------------------------------- relative links in different folders
+
+def _scan(folder, out):
+    from pipeline.runner import Run
+    run = Run("r", folder, out, {"use_wayback": False, "private": True, "check_network": False},
+              workers=2, verbose_limit=0)
+    run._pipeline()
+    return run
+
+
+def test_same_relative_link_in_two_folders_is_two_links(tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "a").mkdir(parents=True)
+    (docs / "b").mkdir()
+    (docs / "a" / "readme.md").write_text("See [setup](setup.md#install).\n", encoding="utf-8")
+    (docs / "b" / "readme.md").write_text("See [setup](setup.md).\n", encoding="utf-8")
+    (docs / "a" / "setup.md").write_text("ok", encoding="utf-8")       # a's target exists, b's does not
+    st = _scan(docs, tmp_path / "out").state
+    labels = {k: r["label"] for k, r in st["results"].items()}
+    assert labels == {"file:a/setup.md": "OK", "file:b/setup.md": "LOCAL_MISSING"}
+
+
+def test_approving_a_fix_does_not_touch_a_working_link_elsewhere(tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "a").mkdir(parents=True)
+    (docs / "b").mkdir()
+    (docs / "guides").mkdir()
+    (docs / "a" / "readme.md").write_text("See [setup](setup.md).\n", encoding="utf-8")
+    (docs / "b" / "readme.md").write_text("See [setup](setup.md).\n", encoding="utf-8")
+    (docs / "b" / "setup.md").write_text("ok", encoding="utf-8")       # only a's link is broken
+    (docs / "guides" / "setup.md").write_text("moved here", encoding="utf-8")
+    run = _scan(docs, tmp_path / "out")
+    st = run.state
+    assert st["results"]["file:a/setup.md"]["label"] == "LOCAL_MISSING"
+    assert st["results"]["file:b/setup.md"]["label"] == "OK"
+    log = run.apply([{"key": "file:a/setup.md", "url": "guides/setup.md"}])
+    assert [r["file"] for r in log] == ["a/readme.md"]
+    assert "(../guides/setup.md)" in (run.dir / "fixed" / "a" / "readme.fixed.md").read_text()
+    assert not (run.dir / "fixed" / "b").exists()
+
+
+def test_two_spellings_of_the_same_file_are_one_link(tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "sub").mkdir(parents=True)
+    (docs / "index.md").write_text("[form](form.md)\n", encoding="utf-8")
+    (docs / "sub" / "page.md").write_text("[form](../form.md)\n", encoding="utf-8")
+    st = _scan(docs, tmp_path / "out").state
+    assert list(st["results"]) == ["file:form.md"] and st["counts"]["file:form.md"] == 2
