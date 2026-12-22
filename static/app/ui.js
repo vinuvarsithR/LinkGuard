@@ -90,7 +90,7 @@ export function Backed({ by, who }) {
   if (!by || !by.length) return who === 'rules' ? html`<span class="soft">Chosen by a person</span>` : html`<span class="soft">–</span>`;
   const b = by.find(x => x.who === who);
   if (!b) return html`<span class="soft">–</span>`;
-  const say = b.verdict === 'off' ? 'off' : b.verdict === 'unused' ? 'not needed' : who === 'match' ? Math.round(b.prob * 100) + '%' : who === 'search' ? (b.trained ? `result ${b.rank}` : `keywords, result ${b.rank}`) : b.verdict === 'yes' ? 'agree' : b.verdict === 'no' ? 'disagree' : 'unsure';
+  const s = who === 'match' ? 's' : '', say = b.verdict === 'off' ? 'off' : b.verdict === 'unused' ? 'not needed' : who === 'search' ? (b.trained ? `result ${b.rank}` : `keywords, result ${b.rank}`) : b.verdict === 'yes' ? 'agree' + s : b.verdict === 'no' ? 'disagree' + s : 'unsure';
   return html`<span class=${'backed ' + b.verdict} title=${b.text}>${b.verdict === 'off' || b.verdict === 'unused' ? null : html`<${Verdict} v=${b.verdict}/>`}<span>${say}</span></span>`;
 }
 

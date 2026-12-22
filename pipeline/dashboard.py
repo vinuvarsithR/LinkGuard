@@ -94,7 +94,11 @@ def backing(cand: dict, models: dict | None) -> list[dict]:
 
     if prob is not None:
         agrees = "yes" if bucket in ("AUTO", "SUGGEST") else ("no" if prob < 0.5 else "unsure")
-        out.append({"who": "match", "verdict": agrees, "prob": prob, "text": f"{prob:.0%} sure it is the same page"})
+        # the score is not a measured chance of being right (see training/RESULTS.md), so it is never called "sure" or 100%
+        score = "over 99%" if prob >= .995 else "under 1%" if prob < .005 else f"{prob:.0%}"
+        says = {"yes": "Says it is the same page, score {}", "no": "Says it is another page, score {}",
+                "unsure": "Leans towards the same page, score {}, but that was not enough"}[agrees]
+        out.append({"who": "match", "verdict": agrees, "prob": prob, "text": says.format(score)})
     elif not model_on(models, "verifier"):
         out.append({"who": "match", "verdict": "off", "text": "Not running"})
     else:

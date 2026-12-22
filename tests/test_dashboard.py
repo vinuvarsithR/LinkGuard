@@ -156,6 +156,11 @@ def test_who_stands_behind_an_offer():
     says = lambda cand, models: {b["who"]: b["verdict"] for b in backing(cand, models)}
     assert says(offer("u", "AUTO", model_prob=.97, search_rank=2), ON) == {"rules": "yes", "match": "yes", "search": "yes"}
     assert says(offer("u", "MANUAL", model_prob=.2), ON) == {"rules": "no", "match": "no", "search": "unused"}
+    # the model's score is not a chance of being right: no "100% sure", also not where the rules turned the page down
+    said = lambda *a, **k: backing(offer("u", *a, **k), ON)[1]["text"]
+    assert said("SUGGEST", model_prob=.9998) == "Says it is the same page, score over 99%"
+    assert said("MANUAL", model_prob=.0001) == "Says it is another page, score under 1%"
+    assert said("MANUAL", model_prob=.9998) == "Leans towards the same page, score over 99%, but that was not enough"
     assert says(offer("u"), OFF) == {"rules": "yes", "match": "off", "search": "off"}
     assert says(offer("u", unverified=True), OFF)["rules"] == "unsure"
     assert says(offer("u", "MANUAL", veto="It is another product"), ON)["rules"] == "no"
