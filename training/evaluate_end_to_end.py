@@ -48,7 +48,9 @@ def run(rows, models, store, private, wayback):
             live = [c for c in cands if c.source != "wayback" and c.bucket in ("AUTO", "SUGGEST")]
             top = live[0] if live else None
         fixes.append({"url": r["url"], "pred": res.group, "label": res.label,
-                      "fix": top.url if top else "", "bucket": top.bucket if top else ""})
+                      "fix": top.url if top else "", "bucket": top.bucket if top else "",
+                      "unverified": bool(top and top.unverified),
+                      "verified_fix": next((c.url for c in live if not c.unverified), "") if top else ""})
         if i % 20 == 0:
             log(f"  {i}/{len(rows)}")
     return pred, fixes
@@ -59,7 +61,13 @@ def fix_scores(rows, fixes):
     right = sum(1 for r, f in want if f["fix"] and norm(f["fix"]) == norm(r["correct_replacement"]))
     auto = [(r, f) for r, f in want if f["bucket"] == "AUTO"]
     auto_right = sum(1 for r, f in auto if norm(f["fix"]) == norm(r["correct_replacement"]))
+    right_verified = sum(1 for r, f in want if f.get("verified_fix") and
+                         norm(f["verified_fix"]) == norm(r["correct_replacement"]))
+    unver = [(r, f) for r, f in want if f.get("unverified")]
     return {"links_with_known_fix": len(want), "correct_live_fix_offered": right,
+            "correct_verified_fix_offered": right_verified,
+            "top_offer_unverified": len(unver),
+            "top_offer_unverified_correct": sum(1 for r, f in unver if norm(f["fix"]) == norm(r["correct_replacement"])),
             "fix_rate": round(right / len(want), 4) if want else None,
             "auto_fixes": len(auto), "auto_fix_precision": round(auto_right / len(auto), 4) if auto else None}
 
@@ -69,6 +77,8 @@ def main():
     ap.add_argument("--links", required=True)
     ap.add_argument("--models", default=str(ROOT / "models"))
     ap.add_argument("--store", default="", help="snapshot store to use as the reference (optional)")
+    ap.add_argument("--store-from-raw", default="", help="build the store from data/raw/*/pages.jsonl into this file "
+                    "(each collected site acts as the organisation's own saved pages)")
     ap.add_argument("--private", action="store_true", help="no archive.org at all")
     ap.add_argument("--wayback", default="", help="archive service base (testing only, e.g. http://localhost:8765)")
     ap.add_argument("--out", default=str(ROOT / "results" / "end_to_end.json"))
@@ -77,6 +87,16 @@ def main():
         rows = [r for r in csv.DictReader(f) if r.get("url")]
     gold = [r["gold"].strip().lower() for r in rows]
     store = SnapshotStore(a.store) if a.store else None
+    if a.store_from_raw:
+        store = SnapshotStore(a.store_from_raw)
+        if not store.count():
+            for f in sorted((ROOT / "data" / "raw").glob("*/pages.jsonl")):
+                for line in open(f, encoding="utf-8"):
+                    pg = json.loads(line)
+                    if pg.get("status") == 200:
+                        store.save(pg.get("final_url") or pg["url"], pg.get("title", ""), pg.get("text", ""),
+                                   200, pg.get("fetched_at", ""))
+        log(f"snapshot store: {store.count()} pages")
     out = {"links": len(rows), "private": a.private}
     for name, models in (("rules only", None), ("with trained models", Models(a.models))):
         if models is not None and not models.any:
@@ -85,6 +105,14 @@ def main():
         log(f"run: {name}")
         pred, fixes = run(rows, models, store, a.private, a.wayback)
         out[name] = {"detection": per_class(pred, gold, GROUPS), "repair": fix_scores(rows, fixes)}
+        for col in ("split", "pool"):          # breakdowns, when the sheet has these columns
+            vals = sorted({r.get(col, "") for r in rows} - {""})
+            for v in vals:
+                idx = [i for i, r in enumerate(rows) if r.get(col) == v]
+                out[name][f"{col}={v}"] = {
+                    "links": len(idx),
+                    "detection": per_class([pred[i] for i in idx], [gold[i] for i in idx], GROUPS),
+                    "repair": fix_scores([rows[i] for i in idx], [fixes[i] for i in idx])}
         save_json(Path(a.out).with_suffix(f".{name.split()[0]}.details.json"), fixes)
     save_json(a.out, out)
     print(json.dumps({k: v["repair"] if isinstance(v, dict) and "repair" in v else v for k, v in out.items()}, indent=1))

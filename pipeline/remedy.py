@@ -23,6 +23,8 @@ SOURCE_PRIOR = {
     "url_variant": 0.8,
     "local_file": 0.8,
     "repo_search": 0.6,
+    "archived_redirect": 0.7,
+    "sitemap": 0.6,
     "wayback": 0.5,
 }
 SOURCE_NAME = {
@@ -30,6 +32,8 @@ SOURCE_NAME = {
     "url_variant": "Small change to the address",
     "local_file": "Same file found elsewhere in the folder",
     "repo_search": "Found by searching your own pages",
+    "archived_redirect": "Where the old address redirected to (Wayback record)",
+    "sitemap": "Found in the site's own sitemap",
     "wayback": "Archived copy (Wayback Machine)",
 }
 VETO_LABELS = {"SOFT_404", "REDIRECT_HOMEPAGE", "PARKED", "OFF_TOPIC", "REDIRECT_SECTION"}
@@ -53,6 +57,8 @@ class Candidate:
     score: float = 0.0
     bucket: str = ""          # AUTO / SUGGEST / MANUAL
     reasons: list = field(default_factory=list)
+    unverified: bool = False  # offered although its content could not be compared (never AUTO)
+    ambiguous: bool = False   # one of several files with the same name (README.md, index.html): never AUTO
 
     def to_dict(self):
         return asdict(self)
@@ -88,14 +94,35 @@ def url_variants(url: str) -> list[str]:
     return out[:10]
 
 
+_FILE_INDEX: dict[str, tuple[float, dict[str, list[Path]]]] = {}
+_FILE_INDEX_LOCK = __import__("threading").Lock()
+
+
+def _file_index(root: Path, max_age: float = 120.0) -> dict[str, list[Path]]:
+    """name (lower case) -> files under root. Built once per folder, not once per missing link,
+    so a repository with 100k files and many missing local links is walked only once."""
+    import time
+    key = str(Path(root).resolve())
+    with _FILE_INDEX_LOCK:
+        hit = _FILE_INDEX.get(key)
+        if hit and time.time() - hit[0] < max_age:
+            return hit[1]
+        idx: dict[str, list[Path]] = {}
+        for p in Path(root).rglob("*"):
+            if p.is_file() and "_backup" not in p.parts and "_output" not in p.parts:
+                idx.setdefault(p.name.lower(), []).append(p)
+        _FILE_INDEX[key] = (time.time(), idx)
+        return idx
+
+
 def find_local(name: str, root: Path) -> list[Path]:
     name = Path(unquote(name)).name.lower()
-    files = [p for p in root.rglob("*") if p.is_file() and "_backup" not in p.parts and "_output" not in p.parts]
-    exact = [p for p in files if p.name.lower() == name]
-    if exact:
-        return exact[:3]
-    scored = sorted(((SequenceMatcher(None, p.name.lower(), name).ratio(), p) for p in files), reverse=True)
-    return [p for s, p in scored[:3] if s >= 0.85]
+    idx = _file_index(root)
+    if name in idx:
+        return idx[name][:3]
+    scored = sorted(((SequenceMatcher(None, n, name).ratio(), n) for n in idx
+                     if abs(len(n) - len(name)) <= max(3, len(name) // 4)), reverse=True)
+    return [p for s, n in scored[:3] if s >= 0.85 for p in idx[n][:1]]
 
 
 # ---------------------------------------------------------------- verify + score
@@ -119,32 +146,40 @@ def rule_score(c: Candidate) -> float:
 
 def rule_certain(c: Candidate) -> bool:
     if c.source == "local_file":
-        return c.title_sim >= 0.99
+        return c.title_sim >= 0.99 and not c.ambiguous
     return (c.source in ("permanent_redirect", "url_variant") and c.same_site
             and c.text_sim >= 0.9 and c.title_sim >= 0.9)
 
 
 def score_with_model(c: Candidate, verifier) -> Candidate:
-    """Decision from the trained verifier's probability (thresholds chosen on validation data).
-    AUTO needs the model above its auto threshold, or the old rules certain AND the model not objecting."""
+    """Decision when the trained verifier is on: the rules and the verifier must AGREE.
+
+    Why (20 Dec 2026 run, training/analyze_decisions.py, test sites never seen in training):
+      - verifier alone at its validation-chosen auto threshold: 61.5% precision on test (98.2% on validation)
+      - rules alone (rule-certain):                              97.8% precision, 68.9% recall
+      - rule-certain AND verifier >= suggest threshold:          97.8% precision, 67.9% recall
+      - suggestions: rule score >= 60 alone 46.6% precision; with the verifier also agreeing 61.8%
+        (wrong suggestions 593 -> 307, missed correct pages 0 -> 20)
+    So the verifier never auto-fixes on its own; it removes look-alike pages from the suggestions."""
     certain = rule_certain(c)
+    rule = rule_score(c)
     c.score = round(100 * c.model_prob, 1)
     if c.veto:
         c.score, c.bucket = 0.0, "MANUAL"
         c.reasons.append(f"Rejected: {c.veto}")
         return c
-    c.reasons.append(f"Trained verifier: {c.model_prob:.0%} likely to be the same content as the original")
-    if c.source != "wayback" and c.same_site and (
-            c.model_prob >= verifier.auto_threshold or (certain and c.model_prob >= verifier.suggest_threshold)):
+    c.reasons.append(f"Trained verifier: {c.model_prob:.0%} likely to be the same content as the original "
+                     f"(rule score {rule})")
+    agree = c.model_prob >= verifier.suggest_threshold
+    if certain and agree and c.source != "wayback":
         c.bucket = "AUTO"
-        c.reasons.append("Above the auto-fix threshold, on the same site" if c.model_prob >= verifier.auto_threshold
-                         else "Rule-certain match and the trained verifier agrees")
-    elif c.model_prob >= verifier.suggest_threshold:
+        c.reasons.append("Rule-certain match and the trained verifier agrees")
+    elif rule >= 60 and agree:
         c.bucket = "SUGGEST"
-        c.reasons.append("Good match, needs a person to approve")
+        c.reasons.append("Rules and trained verifier both say it matches: needs a person to approve")
     else:
         c.bucket = "MANUAL"
-        c.reasons.append("Match too weak to suggest")
+        c.reasons.append("Rules and verifier do not both support this match")
     return c
 
 
@@ -207,13 +242,19 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
 
     # local file links
     if result.label == "LOCAL_MISSING":
-        for p in find_local(url, repo_root):
+        found = find_local(url, repo_root)
+        wanted = Path(unquote(url)).name.lower()
+        same_name = [p for p in found if p.name.lower() == wanted]
+        for p in found:
             c = Candidate(url=str(p.relative_to(repo_root)).replace("\\", "/"), source="local_file",
                           source_name=SOURCE_NAME["local_file"], status_label="OK", status_name="Working",
                           title=p.name, same_site=True)
             c.title_sim = round(SequenceMatcher(None, p.name.lower(), Path(unquote(url)).name.lower()).ratio(), 3)
             c.text_sim = 1.0 if c.title_sim >= 0.99 else 0.5
             c.reasons.append(f"File with {'the same' if c.title_sim >= 0.99 else 'a similar'} name found in the folder")
+            if len(same_name) > 1:
+                c.ambiguous = True
+                c.reasons.append(f"{len(same_name)} files have this name, so a person must pick the right one")
             cands.append(score_candidate(c))
         return sorted(cands, key=lambda c: c.score, reverse=True)
 
@@ -251,6 +292,37 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
                     if c.bucket == "AUTO":
                         break
 
+    # 3b) where did it go? the site's own sitemap, and the redirect the Wayback Machine saw (public links only)
+    if result.label not in ("REDIRECT_OK", "PARKED", "OFF_TOPIC") and not any(c.bucket == "AUTO" for c in cands):
+        from .discover import sitemap_candidates, archived_redirects, slug
+        tried = {url, result.final_url} | {c.url for c in cands}
+        found = [(u, "archived_redirect") for u in archived_redirects(ck, url)]
+        if result.label not in ("DNS_FAILURE", "CONNECTION_FAILURE", "TIMEOUT", "SSL_ERROR"):
+            found += [(u, "sitemap") for u in sitemap_candidates(ck, url)]
+            # the link may redirect to another site where the page is now missing: look in that site's sitemap too
+            if result.final_url and host_of(result.final_url) not in ("", host_of(url)):
+                found += [(u, "sitemap") for u in sitemap_candidates(ck, result.final_url)]
+        for u, src in found:
+            if u in tried:
+                continue
+            tried.add(u)
+            emit("try", {"key": result.key, "url": u, "via": src})
+            c = verify_web(ck, u, src, url, arch, doc_date)
+            # A strong lead (the old address's own redirect, or the same page name in the same site's sitemap)
+            # is still worth a person's look when its content cannot be compared: the site blocks automated
+            # checks, or no saved copy of the original exists. It is offered as an UNVERIFIED suggestion, never AUTO.
+            strong = src == "archived_redirect" or (slug(u) == slug(url) and reg_domain(u) == reg_domain(url))
+            blocked = c.status_label == "BLOCKED"
+            if strong and (blocked or (not arch.get("ok") and c.status_label in ("OK", "REDIRECT_OK"))):
+                c.veto, c.unverified, c.bucket, c.score = "", True, "SUGGEST", 50.0
+                c.reasons = [r for r in c.reasons if not r.startswith(("Rejected", "Match too weak", "Good match",
+                                                                        "Rule-certain"))]
+                c.reasons.append("Unverified: " + ("the site blocks automated checks" if blocked else
+                                 "no saved copy of the original to compare with") + "; check it by hand")
+                cands.append(c)
+            elif c.status_label in ("OK", "REDIRECT_OK") and not c.veto and arch.get("ok"):
+                cands.append(c)
+
     # 4) search the organisation's own pages (BM25 + fine-tuned E5)
     if (index is not None and len(index) and arch.get("ok") and result.label != "REDIRECT_OK"
             and not any(c.bucket == "AUTO" for c in cands)):
@@ -273,7 +345,7 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
 
     # 5) trained verifier: re-score live candidates against the reference copy
     verifier = getattr(getattr(ck, "models", None), "verifier", None)
-    live = [c for c in cands if c.source not in ("local_file", "wayback") and not c.veto]
+    live = [c for c in cands if c.source not in ("local_file", "wayback") and not c.veto and not c.unverified]
     if verifier is not None and arch.get("ok") and live:
         pages = []
         for c in live:
@@ -306,7 +378,7 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
     level = {"AUTO": 2, "SUGGEST": 1, "MANUAL": 0}
 
     def rank(c: Candidate):
-        return (level.get(c.bucket, 0), c.source != "wayback", c.score)
+        return (level.get(c.bucket, 0), not c.unverified, c.source != "wayback", c.score)
     return sorted(cands, key=rank, reverse=True)
 
 
