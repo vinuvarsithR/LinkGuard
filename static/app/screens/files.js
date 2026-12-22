@@ -42,7 +42,8 @@ export function Files({ scan, query }) {
   if (!made.total && !hand.total) return html`<div class="sky full">${top}<main id="main" class="page hero"><h1>Nothing approved yet.</h1><p class="lead">When you approve fixes, the corrected copies of your documents appear here.</p><div class="acts"><a class="btn main big" href=${`#/scan/${scan.id}/fixes`}>Review the fixes</a></div></main></div>`;
 
   const inPlace = copies.length > 0 && !ready.length && put.length > 0, done = copies.filter(f => f.status === 'replaced'), byhand = hand.total ? ` ${sofar({ hand: hand.total })}` : '';
-  const h = made.total ? `${many(made.total, 'link')} fixed.` : `${many(hand.total, 'place')} to change by hand.`;
+  const moved = made.total - scan.fixed;                                                 // worked before, and now have their new address
+  const h = scan.fixed ? `${many(scan.fixed, 'link')} fixed.` : made.total ? `${many(made.total, 'link')} brought up to date.` : `${many(hand.total, 'place')} to change by hand.`;
   const p = lost ? `${lost.message} What was fixed so far is listed below.` : !made.total ? 'These addresses are printed as plain text, which LinkGuard does not rewrite. Each place is listed below with its new address.'
     : inPlace ? `The fixes are in ${put.length === 1 ? 'the original' : `all ${num(put.length)} originals`}. ${copies.some(native) ? 'You can still take them back out.' : `An untouched copy of ${put.length === 1 ? 'it' : 'each one'} is kept, so you can still go back.`}${byhand}`
     : done.length ? `${num(done.length)} of ${num(copies.length)} originals ${done.length === 1 ? 'has' : 'have'} the fixes.${byhand}`
@@ -51,7 +52,7 @@ export function Files({ scan, query }) {
     : `${cap(wmany(copies.length, 'corrected copy', 'corrected copies'))} ${copies.length === 1 ? 'is' : 'are'} ready.${byhand} ${library ? `The documents in ${scan.source.name} have` : 'Your own files have'} not been touched.`;
   const may = s.can.approve && !off;
 
-  return html`<div class="sky">${top}<main id="main" class="page hero"><div class="split low"><div><h1>${h}</h1><p class="lead">${p}</p>
+  return html`<div class="sky">${top}<main id="main" class="page hero"><div class="split low"><div><h1>${h}</h1><p class="lead">${scan.fixed && moved > 0 && !lost ? `${cap(wmany(moved, 'more link'))} had moved and now ${moved === 1 ? 'has its new address' : 'have their new addresses'}. ` : ''}${p}</p>
       <div class="acts">${may && ready.length ? html`<${Btn} kind="main big" busy=${busy === 'replace'} disabled=${!!busy} onClick=${() => act('replace')}>${ready.length === 1 ? done.length ? 'Put the fixes into the last one' : 'Put the fixes into the original' : `Put the fixes into ${num(ready.length)} originals`}<//>` : null}
         ${copies.some(f => !native(f)) ? html`<a class=${may && ready.length ? 'quiet' : 'btn edge big'} href=${withKey(`/api/scan/${scan.id}/copies.zip`)} download>Download the corrected copies</a>` : null}
         ${lost ? html`<button class="quiet" onClick=${files.reload}>Try again</button>` : null}

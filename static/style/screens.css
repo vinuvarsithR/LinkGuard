@@ -120,6 +120,7 @@
 
 /* ---- review: the list on the left, one link on the right */
 .desk{display:grid;grid-template-columns:minmax(300px,390px) minmax(0,1fr);gap:0 clamp(24px,3.4vw,52px);height:calc(100vh - 136px - 82px);min-height:440px}
+.side,.pane{position:relative}                 /* keeps hidden labels inside, or they would make the page itself scroll */
 .side{overflow-y:auto;padding:8px 14px 40px 0;margin-left:-14px;scrollbar-width:thin;scrollbar-color:var(--rule-strong) transparent}
 .side section+section{margin-top:26px}
 .side header{display:flex;align-items:center;justify-content:space-between;min-height:44px;padding:0 6px 0 14px;position:sticky;top:-8px;background:#fff;z-index:2}

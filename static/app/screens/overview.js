@@ -33,7 +33,7 @@ export function Overview() {
 
   return html`<div class=${open ? 'blush' : 'sky'}><${Top} at="overview" ground=""/>
     <main id="main" class="page hero home"><div class="split"><div><h1>${h}</h1><p class="lead">${where}</p>
-        <div class="acts">${open ? html`<a class="btn main big" href=${broken.length === 1 ? `${target}/fixes` : '#folders'} onClick=${e => { if (broken.length > 1) { e.preventDefault(); document.getElementById('folders').scrollIntoView({ behavior: 'smooth' }); } }}>${goThrough(all, s)}</a>` : null}
+        <div class="acts">${open ? html`<a class="btn main big" href=${`${target}/fixes`}>${broken.length > 1 && broken[0].name.length < 28 ? `Start with ${broken[0].name}` : goThrough(all, s)}</a>` : null}
           ${one ? html`<a class=${open ? 'quiet' : 'btn main big'} href=${target}>Open the last scan</a>` : null}</div></div>
       <aside>${fresh ? html`<div class="changed"><h3>${one ? `Broke since ${day(one.since.at)}` : 'Broke since the scan before'}</h3><ul>${news.map(l => html`<li key=${l.run_id + l.key}><a href=${`#/scan/${l.run_id}/fixes?link=${encodeURIComponent(l.key)}`}><span class="sign"><${Glyph} kind=${l.group}/></span><span class="min"><b class="clip">${linkName(l)}</b><small class="clip">${one ? '' : l.library + ', '}${l.doc}${l.docs > 1 ? `, and ${l.docs - 1} more` : ''}</small></span></a></li>`)}</ul>
           ${fresh > news.length ? html`<a class="quiet" href=${one ? `${target}/links?show=new` : '#/scans'}>${num(fresh - news.length)} more</a>` : null}</div>` : html`<${Waiting} scan=${one || all}/>`}</aside></div>

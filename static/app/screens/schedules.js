@@ -55,9 +55,9 @@ function One({ x, reload }) {
 }
 
 function Form({ x, done, cancel }) {
-  const s = useSession(), links = useLoad(s.has.connections ? 'connections' : null), past = useLoad('history?limit=1');
+  const s = useSession(), links = useLoad(s.has.connections && s.can.scan ? 'connections' : null), past = useLoad('history?limit=1');
   const [v, setV] = useState(() => x ? { name: x.name, folder: x.source.folder || '', conn: x.source.connection_id || '', repeat: x.repeat, time: x.time, weekdays: x.weekdays || [0], month_day: x.month_day || 1, private: x.private, alert: x.alert, to: (x.recipients || []).join(', ') }
-    : { name: '', folder: '', conn: '', repeat: 'weekly', time: '08:00', weekdays: [0], month_day: 1, private: !!s.setup.private, alert: 'new', to: s.user && s.login_required ? s.user.email : '' });
+    : { name: '', folder: '', conn: '', repeat: 'weekly', time: '08:00', weekdays: [0], month_day: 1, private: !!s.setup.private, alert: s.can_email ? 'new' : 'never', to: s.user && s.login_required ? s.user.email : '' });
   const set = k => y => setV(o => ({ ...o, [k]: y }));
   const zone = (x && x.timezone) || HERE, [next, setNext] = useState(null), [picking, setPicking] = useState(false);
   const f = useForm({}, async () => {
@@ -79,7 +79,8 @@ function Form({ x, done, cancel }) {
       <div class="pairbox">${v.repeat === 'monthly' ? html`<${Box} label="On day" type="number" min="1" max="31" value=${v.month_day} set=${set('month_day')} error=${at('month_day')}/>` : null}<${Box} label=${v.repeat === 'hourly' ? 'Starting at' : 'At'} type="time" value=${v.time} set=${set('time')} error=${at('time')}/></div>
       ${next ? html`<p class="soft" aria-live="polite">${say(next.when)}. Next ${v.repeat === 'hourly' ? 'at' : ''} ${list(next.next.slice(0, 3).map(n => v.repeat === 'hourly' ? clock(new Date(n)) : day(n)))}.</p>` : null}</fieldset>
     <fieldset><legend>Send an email</legend>${ALERT.map(([k, t, h]) => html`<${Tick} type="radio" name="alert" checked=${v.alert === k} set=${() => set('alert')(k)} help=${h}>${t}<//>`)}
-      ${v.alert !== 'never' ? html`<${Box} label="To" value=${v.to} set=${set('to')} error=${at('recipients')} placeholder="name@company.com, other@company.com" help=${s.email_ready ? 'Separate several addresses with commas.' : 'Email is not set up yet, so nothing is sent for now. An admin can do that under Settings.'}/>` : null}</fieldset>
+      ${v.alert !== 'never' ? html`<${Box} label="To" value=${v.to} set=${set('to')} error=${at('recipients')} placeholder="name@company.com, other@company.com" help="Separate several addresses with commas."/>` : null}
+      ${s.can_email ? null : html`<p class="soft small" style="margin-top:12px">Email is not set up yet, so nothing can be sent. ${s.can.manage ? html`You can do that under <a href="#/settings/email">Settings, Email</a>.` : 'An admin can do that under Settings, Email.'}</p>`}</fieldset>
     <${Tick} checked=${v.private} set=${set('private')} help="Nothing is sent to archive.org or any other outside service.">Keep these scans private<//>
     <${Oops}>${f.error && !['folder', 'source', 'name', 'month_day', 'time', 'recipients'].includes(f.error.field) ? f.error.message : ''}<//>
     <div class="acts"><${Btn} kind="main big" type="submit" busy=${f.busy}>${x ? 'Save' : 'Make the schedule'}<//>${cancel ? html`<button type="button" class="quiet" onClick=${cancel}>Cancel</button>` : html`<a class="quiet" href="#/schedules">Cancel</a>`}</div></form>
