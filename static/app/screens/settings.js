@@ -28,7 +28,7 @@ function why(status, both) {
   if (/use_models is false/.test(t)) return 'Models are switched off in settings.json.';
   return cap(t) + '.';
 }
-const MODELS = [['retriever', 'Search model', 'Finds where a page moved, by searching your own saved pages for the same meaning.'], ['verifier', 'Match model', 'Compares a found page with the saved original and says how likely they are the same.'],
+const MODELS = [['retriever', 'Search model', 'Finds where a page moved, by searching your own saved pages for the same meaning.'], ['verifier', 'Match model', 'Compares a found page with the saved original and scores whether they are the same. It never decides on its own.'],
   ['page_state', 'Page model', 'A second opinion on whether a page that opens is really the right one.']];
 
 const TYPES = { '.docx': 'Word (docx)', '.pptx': 'PowerPoint (pptx)', '.xlsx': 'Excel (xlsx)', '.htm': 'HTML', '.html': 'HTML', '.md': 'Markdown', '.markdown': 'Markdown' };
