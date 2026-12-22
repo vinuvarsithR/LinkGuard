@@ -75,9 +75,9 @@ export function Wait({ what = 'Loading' }) {
   return html`<div class="wait fade" role="status"><svg width="120" height="14" viewBox="0 0 120 14" fill="none" stroke-width="8" stroke-linecap="round"><path class="k-track" d="M7 7H113"/><path class="k-ok" d="M7 7H113"/></svg><span class="vh">${what}</span></div>`;
 }
 
-export function Trouble({ error, retry }) {
-  return html`<div class="trouble"><${Glyph} kind="broken" w=${90} sw=${11}/><h2>${error.status === 0 ? 'No answer' : 'That did not work'}</h2><p class="soft">${error.message}</p>
-    ${retry ? html`<${Btn} kind="edge" onClick=${retry}>Try again<//>` : null}</div>`;
+export function Trouble({ error, retry, title, way }) {
+  return html`<div class="trouble"><${Glyph} kind="broken" w=${90} sw=${11}/><h2>${title || (error.status === 0 ? 'No answer' : 'That did not work')}</h2><p class="soft">${error.message}</p>
+    ${way ? html`<a class="btn edge" href=${way[0]}>${way[1]}</a>` : retry ? html`<${Btn} kind="edge" onClick=${retry}>Try again<//>` : null}</div>`;
 }
 
 const MARK = { yes: ['check', 'Supports it'], no: ['cross', 'Does not support it'], unsure: ['dash', 'Not certain'], unused: ['dash', 'Not used'], off: ['dash', 'Not running'] };
@@ -94,4 +94,4 @@ export function Backed({ by, who }) {
   return html`<span class=${'backed ' + b.verdict} title=${b.text}>${b.verdict === 'off' || b.verdict === 'unused' ? null : html`<${Verdict} v=${b.verdict}/>`}<span>${say}</span></span>`;
 }
 
-export const Address = ({ url }) => html`<span class="addr" title=${url}>${nameUrl(url)}</span>`;
+export const Address = ({ url }) => html`<span class=${isArchive(url) ? 'addr' : 'addr url'} title=${url}>${nameUrl(url)}</span>`;

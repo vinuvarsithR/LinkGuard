@@ -1,5 +1,5 @@
 // Review: one link at a time. The sentence from the document, the old and the new address, who backs the new one, yes or no.
-import { html, useState, useEffect, useRef, useMemo, useCallback, api, withKey, go, remember, useLoad, useSession, here, cut, openable, num, word, many, wmany, cap, when, linkName, shortUrl, nameUrl, isArchive, pct, date } from '../lib.js';
+import { html, useState, useEffect, useRef, useMemo, useCallback, api, withKey, go, land, remember, useLoad, useSession, here, cut, openable, num, word, many, wmany, cap, when, linkName, shortUrl, nameUrl, isArchive, pct, date } from '../lib.js';
 import { Btn, Copy, Icon, Oops, Out, Swap, Trouble, Verdict, Wait, who } from '../ui.js';
 import { Glyph, states } from '../line.js';
 import { Top } from '../main.js';
@@ -8,6 +8,7 @@ import { short, long } from '../says.js';
 
 const PARTS = [['safe', 'Certain fixes'], ['look', 'Suggestions to check'], ['moved', 'Works, but has moved'], ['nothing', 'No replacement found'], ['done', 'Done']];
 const partOf = r => r.state ? 'done' : r.decision === 'MANUAL' ? 'nothing' : r.group === 'ok' ? 'moved' : r.decision === 'AUTO' ? 'safe' : 'look';
+let acted = false;                             // a button here was pressed, and may be gone by now
 export const healing = {};                     // scan id -> how its line looked before the fixes, for the corrected-files page
 
 export function Review({ scan, query, reload }) {
@@ -34,7 +35,7 @@ export function Review({ scan, query, reload }) {
   useEffect(() => {
     if (pane.current) pane.current.scrollTop = 0;
     const el = side.current && side.current.querySelector('[aria-current]');
-    if (el) el.scrollIntoView({ block: 'nearest' });
+    if (el) { el.scrollIntoView({ block: 'nearest' }); if (side.current.contains(document.activeElement)) el.focus(); }
   }, [open]);
 
   const save = next => { setPicked(next); remember.set('decisions:' + scan.id, Object.keys(next).length ? next : null); };
@@ -87,7 +88,7 @@ export function Review({ scan, query, reload }) {
 
 function Row({ r, on, d, pick }) {
   const kind = r.state === 'fixed' || (d && d.url) ? 'fixed' : r.group;
-  return html`<li><button class=${on ? 'on' : ''} aria-current=${on ? 'true' : undefined} onClick=${pick}><span class="sign"><${Glyph} kind=${kind}/></span>
+  return html`<li><button class=${on ? 'on' : ''} aria-current=${on ? 'true' : undefined} tabindex=${on ? 0 : -1} onClick=${pick}><span class="sign"><${Glyph} kind=${kind}/></span>
     <span class="min"><b class="clip">${linkName(r)}</b><small class="clip">${short(r)}${r.places > 1 ? `, ${num(r.places)} places` : ''}</small></span>
     ${r.state === 'fixed' ? html`<${Icon} name="check" size=${18}/>` : r.state === 'byhand' ? html`<small>by hand</small>` : d && d.url ? html`<${Icon} name="check" size=${20} width=${3}/>` : d ? html`<small>left</small>` : null}</button></li>`;
 }
@@ -120,8 +121,8 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
   const url = choice || (l && l.done && l.done.url) || (offered[0] && offered[0].url) || '';
   const cand = l && l.candidates.find(c => c.url === url || (l.done && l.done.url === url && c.source === 'local_file' && c === offered[0]));
   const typed = !!url && !cand;
-  const approve = () => { if (!url) return; decide(l.key, { url, own: typed || undefined }); onward(l.key); };
-  const leave = () => { decide(l.key, { leave: true }); onward(l.key); };
+  const approve = () => { if (!url) return; acted = true; decide(l.key, { url, own: typed || undefined }); onward(l.key); };
+  const leave = () => { acted = true; decide(l.key, { leave: true }); onward(l.key); };
   const choose = u => { setChoice(u); if (decision && decision.url) decide(l.key, { url: u }); };
 
   useEffect(() => {
@@ -135,6 +136,9 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
     return () => removeEventListener('keydown', on);
   });
 
+  const art = useRef();
+  useEffect(() => { if (l && acted) land(art.current); }, [l, decision]);
+
   if (error) return html`<${Trouble} error=${error}/>`;
   if (!l) return html`<${Wait}/>`;
   const yes = !!(decision && decision.url), left = !!(decision && decision.leave), was = l.done && l.done.state === 'fixed';
@@ -144,7 +148,7 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
   const [from, to] = Swap({ from: l.where[0] ? l.where[0].raw_url : l.url, to: url, kind: l.group });
   const all = l.where.length && l.byhand >= l.places;
 
-  return html`<article class="one">
+  return html`<article class="one" ref=${art}>
     <div class=${'quote ' + mood}>
       <p class="from">${l.quote.doc || row.doc}${l.quote.location ? html`<span>, ${l.quote.location}</span>` : ''}</p>
       <blockquote class=${(l.quote.match || '').length > 60 ? 'long' : ''}>${l.quote.before}<span class=${'mark ' + kind}>${openable(l.quote.match) ? cut(l.quote.match) : l.quote.match}</span>${l.quote.after}</blockquote>
@@ -152,8 +156,8 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
         : html`<b>${short(l)}${code}.</b> ${long(l)}${now ? ` It now opens “${now}”.` : ''}`}${l.since && !yes && !was ? html` <span class="soft">Since ${date(l.since)}.</span>` : ''}</p></div>
     </div>
 
-    <dl class="swap"><div><dt>In the document</dt><dd class="addr">${from}</dd></div>
-      <div><dt>${yes || was ? 'Will become' : url ? 'Change it to' : 'Replacement'}</dt><dd class="addr new">${to ? html`${isArchive(url) ? html`<span class="name">${nameUrl(url)}, on web.archive.org</span>` : null}${to} <${Out} url=${url}>Open<//>` : html`<span class="soft">Nothing convincing was found. If you know where the page went, type its address below.</span>`}
+    <dl class="swap"><div><dt>In the document</dt><dd class="addr url">${from}</dd></div>
+      <div><dt>${yes || was ? 'Will become' : url ? 'Change it to' : 'Replacement'}</dt><dd class="addr url new">${to ? html`${isArchive(url) ? html`<span class="name">${nameUrl(url)}, on web.archive.org</span>` : null}${to} <${Out} url=${url}>Open<//>` : html`<span class="soft">Nothing convincing was found. If you know where the page went, type its address below.</span>`}
         ${typed ? html`<p class="soft small">Typed by you. LinkGuard has not checked it.</p>` : cand && cand.unverified ? html`<p class="soft small">LinkGuard could not compare this page with the original. Open it before you approve.</p>` : null}</dd></div></dl>
 
     ${can ? html`<div class="decide">${yes || left ? html`<${Btn} kind="edge" onClick=${() => decide(l.key, null)}>Undo<//><button class="quiet" onClick=${() => step(1)}>Next link</button>`
@@ -166,15 +170,15 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
 
     ${cand ? html`<section class="proof"><h3>Why this address</h3>
       ${cand.source !== 'local_file' && (cand.title || l.original.title) ? html`<dl class="pair">
-        ${l.original.title || l.original.date ? html`<div><dt>The original${l.original.date ? html`,<br/>saved ${date(l.original.date)}` : ''}</dt><dd>${l.original.title || 'Title not kept'} ${l.original.url && cand.source !== 'wayback' ? html`<${Out} url=${l.original.url}>Open<//>` : null}</dd></div>` : null}
+        ${l.original.title || l.original.date ? html`<div><dt>The original</dt><dd>${l.original.title || 'Title not kept'} ${l.original.url && cand.source !== 'wayback' ? html`<${Out} url=${l.original.url}>Open<//>` : null}${l.original.date ? html`<small>from the copy saved on ${date(l.original.date)}</small>` : null}</dd></div>` : null}
         ${cand.source !== 'wayback' ? html`<div><dt>The new page</dt><dd>${cand.title || 'No title'}</dd></div>
         ${l.original.title || l.original.date ? html`<div><dt>How alike</dt><dd class="alike"><${Alike} name="Titles" v=${cand.title_sim}/><${Alike} name="Text" v=${cand.text_sim}/></dd></div>` : null}` : null}</dl>` : null}
       <ul class="backers">${cand.backing.map(b => html`<li key=${b.who}><${Verdict} v=${b.verdict}/><b>${who(b)}</b><span class=${b.verdict === 'off' || b.verdict === 'unused' ? 'soft' : ''}>${b.text}</span></li>`)}</ul></section>` : null}
 
     <section class="else"><h3>${offered.length > 1 ? 'Or choose another address' : url ? 'Or use your own address' : 'Use your own address'}</h3>
-      ${offered.length > 1 ? html`<ul class="choices">${offered.map(c => html`<li key=${c.url}><label><input type="radio" name="choice" checked=${c.url === url} disabled=${!can} onChange=${() => choose(c.url)}/><span class="min"><b class="addr">${nameUrl(c.url)}</b><small class="addr">${c.source_name}${c.title && c.source !== 'wayback' ? `. “${c.title}”` : ''}</small></span></label><${Out} url=${c.url}>Open<//></li>`)}</ul>` : null}
-      ${can ? html`<form class="own" onSubmit=${e => { e.preventDefault(); const v = own.trim(); if (v) choose(/^[a-z]+:|^\/|^\.|\\/i.test(v) || l.label === 'LOCAL_MISSING' ? v : 'https://' + v); }}><label class="vh" for="own">Your own address</label><input id="own" class="box" value=${own} onInput=${e => setOwn(e.target.value)} placeholder=${l.label === 'LOCAL_MISSING' ? 'folder/file.pdf' : 'https://'} spellcheck="false"/><${Btn} kind="edge" type="submit" disabled=${!own.trim()}>Use this<//></form>` : null}
-      ${weak.length ? html`<details><summary>${many(weak.length, 'page')} looked at and turned down</summary><ul class="weak">${weak.map(c => html`<li key=${c.url}><span class="min"><b class="addr">${shortUrl(c.url)}</b><small>${c.title ? `“${c.title}”. ` : ''}${c.veto ? cap(c.veto) : `Titles ${pct(c.title_sim)} alike, text ${pct(c.text_sim)}${c.model_prob != null ? `, match model ${pct(c.model_prob)}` : ''}`}</small></span><${Out} url=${c.url}>Open<//></li>`)}</ul></details>` : null}</section>
+      ${offered.length > 1 ? html`<ul class="choices">${offered.map(c => html`<li key=${c.url}><label><input type="radio" name="choice" checked=${c.url === url} disabled=${!can} onChange=${() => choose(c.url)}/><span class="min"><b class=${isArchive(c.url) ? 'addr' : 'addr url'}>${nameUrl(c.url)}</b><small class="addr">${c.source_name}${c.title && c.source !== 'wayback' ? `. “${c.title}”` : ''}</small></span></label><${Out} url=${c.url}>Open<//></li>`)}</ul>` : null}
+      ${can ? html`<form class="own" onSubmit=${e => { e.preventDefault(); const v = own.trim(); if (v) choose(/^[a-z]+:|^\/|^\.|\\/i.test(v) || l.label === 'LOCAL_MISSING' ? v : 'https://' + v); }}><label class="vh" for="own">Your own address</label><input id="own" class="box url" value=${own} onInput=${e => setOwn(e.target.value)} placeholder=${l.label === 'LOCAL_MISSING' ? 'folder/file.pdf' : 'https://'} spellcheck="false"/><${Btn} kind="edge" type="submit" disabled=${!own.trim()}>Use this<//></form>` : null}
+      ${weak.length ? html`<details><summary>${many(weak.length, 'page')} looked at and turned down</summary><ul class="weak">${weak.map(c => html`<li key=${c.url}><span class="min"><b class="addr url">${shortUrl(c.url)}</b><small>${c.title ? `“${c.title}”. ` : ''}${c.veto ? cap(c.veto) : `Titles ${pct(c.title_sim)} alike, text ${pct(c.text_sim)}${c.model_prob != null ? `, match model ${pct(c.model_prob)}` : ''}`}</small></span><${Out} url=${c.url}>Open<//></li>`)}</ul></details>` : null}</section>
 
     <section class="places"><h3>${l.places === 1 ? 'Where it is' : `Where it is, ${num(l.places)} places`}</h3><${Places} l=${l}/></section>
   </article>`;

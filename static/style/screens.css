@@ -27,6 +27,7 @@
 .poster>div{animation:poster .9s var(--ease) both;animation-delay:calc(var(--i)*90ms + 80ms)}
 .poster dt{font-size:18px;margin-bottom:-2px}
 .poster dd svg{margin-top:-4px}
+.poster .k-wrong{transform:scaleY(-1);transform-box:fill-box;transform-origin:center}  /* down first, so it keeps clear of its label */
 @keyframes poster{from{clip-path:inset(-20% 100% -20% 0)}to{clip-path:inset(-20% -20% -20% 0)}}
 .newscan{padding-top:36px;padding-bottom:52px}
 .newscan .pick{margin-top:28px}
@@ -65,6 +66,7 @@
 .changed b,.feed b{display:block;font-weight:620;line-height:1.35}
 .changed small,.feed small{display:block;font-size:15px;color:var(--soft)}
 .changed>p,.changed>.quiet{margin-top:8px}
+.changed.wide ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));column-gap:clamp(28px,4vw,64px)}
 .feed li{display:flex;gap:16px;padding:12px 0;animation:feed .28s var(--ease)}
 .feed li:nth-child(4){opacity:.55}.feed li:nth-child(5){opacity:.25}
 @keyframes feed{from{transform:translateY(-14px);opacity:0}}
@@ -173,6 +175,7 @@ kbd{font:600 14px/1 var(--sans);display:inline-block;min-width:26px;text-align:c
 @keyframes blink{0%,60%,100%{opacity:.25}30%{opacity:1}}
 .pair{display:grid;gap:10px;margin-bottom:22px}
 .pair .quiet{min-height:0;margin-left:6px}
+.pair small{display:block;font-size:15px;color:var(--soft)}
 .alike{display:flex;flex-wrap:wrap;gap:8px 34px}
 .alike-one{display:inline-flex;align-items:center;gap:12px}
 .alike-one svg{overflow:visible}

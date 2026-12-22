@@ -412,6 +412,7 @@ class History:
         self.runs_dir, self.demo_dir, self.uploads_dir = Path(runs_dir), Path(demo_dir), Path(uploads_dir)
         self._lock = threading.Lock()
         self._seen: dict[str, tuple[list, dict]] = {}
+        self._new: dict[tuple[str, str], set[str]] = {}
 
     @staticmethod
     def _signature(results: Path) -> list:
@@ -477,6 +478,22 @@ class History:
                 latest[digest["source"]["id"]] = digest
                 out.append(digest)
             return out[::-1]
+
+    def newly_broken(self, run_id: str) -> set[str]:
+        """Keys of all links that broke since the scan before. A digest keeps the first 50; if there are more, the two
+        scans are compared again, and the answer for the last scan asked about is kept."""
+        since = next((d["since"] for d in self.all() if d["id"] == run_id), None) or {}
+        known = {r["key"] for r in since.get("links", [])}
+        if since.get("new", 0) <= len(known):
+            return known
+        both = (run_id, since["id"])
+        if both not in self._new:
+            try:
+                now, before = self._groups(run_id), self._groups(since["id"])
+            except (OSError, ValueError):
+                return known
+            self._new = {both: {k for k, g in now.items() if g in PROBLEM and before.get(k) not in PROBLEM}}
+        return self._new[both]
 
     def _groups(self, run_id: str) -> dict[str, str]:
         state = json.loads((self.runs_dir / run_id / "results.json").read_text(encoding="utf-8"))
@@ -641,9 +658,7 @@ def make_router(runs_dir: Path, uploads_dir: Path, demo_dir: Path, settings: dic
             needle = q.strip().lower()
             keys = [k for k in keys if needle in k.lower() or needle in view.text(k).lower()
                     or any(needle in n.lower() for n in view.doc_names(k))]
-        found = next((d for d in history.all() if d["id"] == run_id), None)
-        since = (found or {}).get("since") or {}
-        fresh = {r["key"] for r in since.get("links", [])}
+        fresh = history.newly_broken(run_id)
         rows = [view.link_row(k) for k in keys]
         for r in rows:
             r["new"] = r["key"] in fresh

@@ -164,7 +164,7 @@ export function LiveLine({ pieces, counts, total, plain, sorted }) {
     const ws = widths(groups, pieces.length, W, gap, W < 700 ? sw * 4 : 158);
     const start = {}; let x = 0;
     groups.forEach((g, i) => { start[g.kind] = { x, w: ws[i] / g.n, i: 0 }; x += ws[i] + gap; });
-    const t = sorted && now.t0 ? ease(Math.min(1, (performance.now() - now.t0) / 850)) : 0;
+    const t = sorted && now.t0 ? calm() ? 1 : ease(Math.min(1, (performance.now() - now.t0) / 850)) : 0;
     if (t >= 1) return html`<div ref=${ref}><${Svg} w=${W} h=${h} sw=${sw}>${groups.map(g => stretch(g.kind, start[g.kind].x, ws[groups.indexOf(g)], y, sw, g.n, g.kind))}<//></div>`;
     pieces.forEach((p, i) => {
       const s = start[p.kind], from = { x: i * slot, w: Math.max(sw, slot - Math.min(gap, slot * .22)) }, to = { x: s.x + s.w * s.i++, w: s.w };

@@ -37,6 +37,7 @@ svg{display:block;flex:none}
 ::selection{background:var(--blue);color:#fff}
 :focus{outline:none}
 :focus-visible{outline:3px solid var(--blue);outline-offset:3px;border-radius:6px}
+[tabindex="-1"]:focus-visible{outline:none}
 
 /* ---- type */
 h1{font-size:clamp(46px,6.15vw,92px);line-height:.98;letter-spacing:-.045em;font-weight:750;text-wrap:balance}
@@ -47,6 +48,8 @@ h3{font-size:20px;line-height:1.25;letter-spacing:-.014em;font-weight:680}
 .soft{color:var(--soft)}
 .small{font-size:15px;line-height:1.4}
 .addr{overflow-wrap:anywhere}
+/* the zero gets its slash back inside web addresses, where it could be read as an O */
+.url,input[type=url]{font-variant-numeric:slashed-zero}
 .clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 

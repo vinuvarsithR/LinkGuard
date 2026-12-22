@@ -25,7 +25,7 @@ export function Links({ scan, query }) {
       : html`<ul class=${'rows links' + (loading ? ' dim' : '')}>${data.rows.map(r => {
           const problem = r.group === 'broken' || r.group === 'wrong' || r.label === 'REDIRECT_OK';
           const body = html`<span class="sign"><${Glyph} kind=${r.state === 'fixed' ? 'fixed' : r.group}/></span>
-            <span class="min"><b class="clip">${linkName(r)}</b><small class="addr">${r.text ? cut(shortUrl(r.url)) : r.doc}</small></span>
+            <span class="min"><b class="clip">${linkName(r)}</b><small class=${'addr' + (r.text ? ' url' : '')}>${r.text ? cut(shortUrl(r.url)) : r.doc}</small></span>
             <span class="min says"><span>${r.state === 'fixed' ? 'Fixed' : short(r)}</span><small>${r.new ? 'new since the last scan' : r.since && r.state !== 'fixed' ? 'since ' + date(r.since) : ''}</small></span>
             <span class="soft r wide-only">${r.docs > 1 ? many(r.docs, 'document') : r.text ? r.doc.split('/').pop() : ''}</span>`;
           return html`<li key=${r.key}>${problem ? html`<a href=${`#/scan/${scan.id}/fixes?link=${encodeURIComponent(r.key)}`}>${body}<${Icon} name="next" size=${18}/></a>` : html`<div>${body}${/^https?:/i.test(r.url) ? html`<a class="icon-btn" href=${r.url} target="_blank" rel="noopener noreferrer" aria-label="Open this page"><${Icon} name="out" size=${18}/></a>` : html`<span></span>`}</div>`}</li>`;

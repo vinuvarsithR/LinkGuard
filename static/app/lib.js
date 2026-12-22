@@ -35,13 +35,13 @@ export async function api(path, { method, body, form, signal } = {}) {
       body: form || (body !== undefined ? JSON.stringify(body) : undefined) });
   } catch (e) {
     if (e.name === 'AbortError') throw e;
-    throw new ApiError(0, 'LinkGuard is not answering. Check that its window is still open, then try again.');
+    throw new ApiError(0, 'LinkGuard is not answering. Check that it is still running, then try again.');
   }
   let data = null;
   try { data = await res.json(); } catch { /* an empty or non-JSON answer */ }
   if (!res.ok) {
     const d = data && data.detail;
-    const text = typeof d === 'string' ? d : res.status >= 500 ? 'Something went wrong inside LinkGuard. Its window shows the details.' : `The server refused this (${res.status}).`;
+    const text = typeof d === 'string' ? d : res.status >= 500 ? 'Something went wrong inside LinkGuard. The window it runs in shows the details.' : `The server refused this (${res.status}).`;
     if (res.status === 401 && !path.startsWith('login') && path !== 'session') onSignedOut(text);
     throw new ApiError(res.status, text, data && data.field);
   }
@@ -91,6 +91,15 @@ export function useRoute() {
 export const go = (path, { replace } = {}) => {
   if (replace) { history.replaceState(null, '', '#' + path); dispatchEvent(new HashChangeEvent('hashchange')); } else location.hash = path;
 };
+
+/** When the pressed link or button has gone with its page, the keyboard and screen readers go on from here, not from the top of the window. */
+export const land = el => { if (el && document.activeElement === document.body) { el.tabIndex = -1; el.focus({ preventScroll: true }); } };
+/** The same for a page that may still be loading. */
+export function landOnPage() {
+  let tries = 40;
+  const t = setInterval(() => { const m = document.querySelector('main'); if (m) land(m); if (m || document.activeElement !== document.body || !--tries) clearInterval(t); }, 75);
+  return () => clearInterval(t);
+}
 
 /* ---------------------------------------------------------------- small memory in this browser */
 
@@ -150,7 +159,7 @@ export function nameUrl(u) {
   return m ? `Saved copy from ${date(new Date(+m[1].slice(0, 4), +m[1].slice(4, 6) - 1, +m[1].slice(6, 8)))}` : shortUrl(u);
 }
 /** An address or file name that may be broken at its joints: after / _ - ? & and before a dot. */
-export const cut = text => String(text || '').split(/(?<=[/_\-?&=])(?!\/)|(?=\.[a-z])/i).map((t, i) => i ? [html`<wbr/>`, t] : t);
+export const cut = text => String(text || '').split(/(?<=[/\\_\-?&=])(?!\/)|(?=\.[a-z])/i).map((t, i) => i ? [html`<wbr/>`, t] : t);
 export const linkName = l => l.text || shortUrl(l.url);
 export const openable = u => /^https?:\/\//i.test(u || '');
 

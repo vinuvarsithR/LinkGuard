@@ -1,5 +1,5 @@
 // One scan: the live view while it runs, then its result and the pages behind it.
-import { html, useState, useEffect, useRef, api, withKey, useLoad, useSession, num, word, Word, many, wmany, when, cap, took, linkName, shortUrl, list } from '../lib.js';
+import { html, useState, useEffect, useRef, api, withKey, useLoad, useSession, num, word, Word, many, wmany, when, cap, took, linkName, shortUrl, landOnPage } from '../lib.js';
 import { Btn, Trouble, Wait, Icon } from '../ui.js';
 import { HealthLine, LiveLine, Glyph, MiniLine, states, EACH } from '../line.js';
 import { Top } from '../main.js';
@@ -8,10 +8,12 @@ import { Links } from './links.js';
 import { Documents, DocRows } from './documents.js';
 import { Files } from './files.js';
 import { Ledger } from './ledger.js';
+import { short } from '../says.js';
 
 export function Scan({ id, view, query }) {
   const { data, error, reload } = useLoad('scan/' + id);
   const watched = useRef(false);
+  if (error && error.status === 404) return html`<${Top} at="scans"/><main class="page" style="padding-top:10vh"><${Trouble} title="This scan is not here" error=${{ message: 'Its address may be incomplete, or it stopped before it was finished.' }} way=${['#/scans', 'See all scans']}/></main>`;
   if (error && !data) return html`<${Top}/><main class="page" style="padding-top:10vh"><${Trouble} error=${error} retry=${reload}/></main>`;
   if (!data) return html`<${Top}/><${Wait}/>`;
   if (data.running) return html`<${Live} id=${id} source=${data.source} onDone=${() => { watched.current = true; reload(); }}/>`;
@@ -55,10 +57,10 @@ export function headline(d) {
 export const goThrough = (d, s) => !(d.safe || d.look || d.moved) ? 'Go through them' : s.can.approve ? 'Review the fixes' : 'See the fixes';
 export const sofar = d => cap([d.fixed ? `${wmany(d.fixed, 'link')} ${d.fixed === 1 ? 'is' : 'are'} fixed` : '', d.hand ? `${wmany(d.hand, 'place')} can only be changed by hand` : ''].filter(Boolean).join(', and ')) + '.';
 
-export function Changed({ since, id, max = 4 }) {
+export function Changed({ since, id, max = 6 }) {
   if (!since) return null;
-  const rest = since.new - Math.min(max, since.links.length);
-  return html`<div class="changed"><h3>${since.new ? `Broke since ${when(since.at).replace(' at ', ', ')}` : `Nothing new since ${when(since.at).replace(' at ', ', ')}`}</h3>
+  const rest = since.new - Math.min(max, since.links.length), last = when(since.at).replace(' at ', ', ');
+  return html`<div class="changed wide"><div class="block-head"><h2>${since.new ? `Broke since ${last}` : `Nothing new since ${last}`}</h2></div>
     ${since.new ? html`<ul>${since.links.slice(0, max).map(l => html`<li key=${l.key}><a href=${`#/scan/${l.run_id || id}/fixes?link=${encodeURIComponent(l.key)}`}><span class="sign"><${Glyph} kind=${l.group}/></span><span class="min"><b class="clip">${linkName(l)}</b><small class="clip">${l.doc}${l.docs > 1 ? `, and ${l.docs - 1} more` : ''}</small></span></a></li>`)}</ul>` : null}
     ${rest > 0 ? html`<a class="quiet" href=${`#/scan/${id}/links?show=new`}>${many(rest, 'more', 'more')}</a>` : null}
     ${since.back || since.gone ? html`<p class="soft small">${[since.back ? `${cap(wmany(since.back, 'link'))} ${since.back === 1 ? 'works' : 'work'} again` : '', since.gone ? `${since.back ? '' : ''}${since.back ? word(since.gone) : Word(since.gone)} ${since.gone === 1 ? 'is' : 'are'} no longer in the documents` : ''].filter(Boolean).join(', ')}.</p>` : null}</div>`;
@@ -78,6 +80,7 @@ function Result({ scan, watched }) {
   const made = useLoad(scan.made_total ? `scan/${scan.id}/changes?limit=6` : null);
   const [again, setAgain] = useState(false);
   useEffect(() => { document.title = say.h.replace(/\.$/, '') + ' – LinkGuard'; }, [say.h]);
+  useEffect(() => { if (watched) return landOnPage(); }, []);
   const rescan = async () => {
     setAgain(true);
     const src = scan.source;
@@ -97,7 +100,7 @@ function Result({ scan, watched }) {
       <aside><${Waiting} scan=${scan}/></aside></div>
       ${scan.unique ? html`<${HealthLine} counts=${states(scan)} draw=${!watched} quietly=${watched} href=${k => `${base}/links?show=${k}`}/>` : null}</main></div>
     <div class="page">
-      ${scan.since ? html`<section class="block"><${Changed} since=${scan.since} id=${scan.id} max=${6}/></section>` : null}
+      ${scan.since ? html`<section class="block"><${Changed} since=${scan.since} id=${scan.id}/></section>` : null}
       ${scan.offline ? html`<section class="block"><div class="note"><${Glyph} kind="unknown"/><p>${cap(wmany(scan.offline, 'link'))} could not be checked because the internet connection dropped. ${scan.offline === 1 ? 'It was' : 'They were'} not marked as broken. Scan again to check ${scan.offline === 1 ? 'it' : 'them'}.</p></div></section>` : null}
       ${scan.worst.length ? html`<section class="block"><div class="block-head"><h2>${scan.documents === 1 ? 'The document' : 'Documents to look at first'}</h2>${scan.documents > scan.worst.length ? html`<a class="quiet" href=${base + '/documents'}>All ${num(scan.documents)} documents</a>` : null}</div><${DocRows} rows=${scan.worst} id=${scan.id}/></section>` : null}
       ${made.data && made.data.made.total ? html`<section class="block"><div class="block-head"><h2>Fixes made</h2>${made.data.made.total > 6 ? html`<a class="quiet" href=${base + '/files'}>All ${num(made.data.made.total)}</a>` : null}</div><${Ledger} rows=${made.data.made.rows} models=${scan.models}/></section>` : null}
@@ -110,7 +113,7 @@ function Facts({ scan }) {
     ['Folder', scan.source.path || scan.source.name], ['Read', `${many(scan.documents, 'document')} with ${many(scan.links, 'link')}, ${num(scan.unique)} different`], scan.seconds != null ? ['Took', took(scan.seconds)] : null,
     ['Checked by', m.verifier && m.retriever ? 'The rules, the match model and the search model' : m.verifier ? 'The rules and the match model' : m.retriever ? 'The rules and the search model' : 'The rules only. The trained models were not running.'],
     ['Sent outside', scan.source.type === 'demo' ? 'Nothing. The sample website is part of LinkGuard.' : scan.private ? 'Nothing. This was a private scan.' : 'Only the addresses of public pages, to open them and to look for saved copies on archive.org'],
-    ['Reports', html`<span class="reports">${scan.reports.map(r => html`<a href=${withKey(`/api/download/${scan.id}/${r}`)} download>${REPORT[r]}</a>`)}</span>`]].filter(Boolean);
+    scan.reports.length ? ['Reports', html`<span class="reports">${scan.reports.map(r => html`<a href=${withKey(`/api/download/${scan.id}/${r}`)} download>${REPORT[r]}</a>`)}</span>`] : null].filter(Boolean);
   return html`<dl class="facts-list">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd class="addr">${v}</dd></div>`)}</dl>`;
 }
 export const REPORT = { 'link_report.xlsx': 'Excel report', 'all_links.csv': 'All links (CSV)', 'change_log.csv': 'Change log (CSV)', 'replace_log.csv': 'Log of changed originals (CSV)' };
@@ -129,7 +132,7 @@ function Live({ id, source, onDone }) {
       s.counts = { ...s.counts, [r.group]: (s.counts[r.group] || 0) + 1 };
       s.done++;
       if (s.unique <= EACH) s.pieces = [...s.pieces, { kind: r.group, key: r.key }];
-      s.feed = [{ key: r.key, kind: r.group, name: s.words[r.key] || shortUrl(r.url), says: r.name }, ...s.feed].slice(0, 5);
+      s.feed = [{ key: r.key, kind: r.group, name: s.words[r.key] || shortUrl(r.url), says: short(r) }, ...s.feed].slice(0, 5);
     };
     // A small scan is over in a blink. Showing its links a few at a time lets people see what happened; big ones are not held back.
     const pump = () => {
@@ -156,10 +159,19 @@ function Live({ id, source, onDone }) {
       network: d => { s.note = d.message; }, error: d => { s.error = d.message; },
       done: () => { over = true; if (!timer) finish(); },
     };
-    const es = new EventSource(withKey('/api/events/' + id));
-    es.onmessage = m => { const e = JSON.parse(m.data); if (on[e.kind]) on[e.kind](e.data); if (e.kind === 'done') es.close(); paint(); };
-    es.onerror = () => { if (es.readyState === 2 && !over) { s.note = 'The connection to LinkGuard was lost. The scan goes on without this page.'; paint(); } };
-    return () => { closed = true; clearTimeout(timer); cancelAnimationFrame(frame); es.close(); };
+    let es, seen = 0, tries = 0, again = 0;
+    const listen = () => {
+      es = new EventSource(withKey(`/api/events/${id}?since=${seen}`));
+      es.onmessage = m => { const e = JSON.parse(m.data); seen++; tries = 0; s.lost = false; if (on[e.kind]) on[e.kind](e.data); if (e.kind === 'done') es.close(); paint(); };
+      es.onerror = () => { es.close(); if (over || closed) return; if (++tries > 1) { s.lost = true; paint(); } again = setTimeout(resume, Math.min(6000, 600 * tries)); };
+    };
+    // The connection dropped. Ask how the scan is doing, then go on listening where it stopped.
+    const resume = async () => {
+      try { if (!(await api('scan/' + id)).running) { if (!closed) onDone(); return; } } catch (e) { if (e.status === 404) { if (!closed) onDone(); return; } }
+      if (!closed) listen();
+    };
+    listen();
+    return () => { closed = true; clearTimeout(timer); clearTimeout(again); cancelAnimationFrame(frame); es.close(); };
   }, [id]);
 
   const checking = v.unique > 0 && v.done < v.unique, bad = (v.counts.broken || 0) + (v.counts.wrong || 0);
@@ -170,8 +182,8 @@ function Live({ id, source, onDone }) {
     : checking ? `${num(v.done)} of ${num(v.unique)} opened${bad ? `, ${num(bad)} with a problem so far` : ''}.` : looking ? `${num(v.fixed)} of ${num(v.toFix)} looked up. Each one is compared with a saved copy of the original page.` : `${many(v.docs, 'document')}, ${many(v.unique, 'link')}.`;
   useEffect(() => { document.title = (checking ? `${Math.round(v.done / v.unique * 100)}% ` : '') + h.replace(/\.$/, '') + ' – LinkGuard'; }, [h, v.done]);
   return html`<div class="sky full"><${Top} at="scans" ground=""><nav class="tabs"><div class="what"><span class="clip">${source.name}</span></div></nav><//>
-    <main id="main" class="page hero live"><div class="split"><div aria-live="polite"><h1>${h}</h1><p class="lead">${p}</p>
-        ${v.note ? html`<p class="lead" role="status">${v.note}</p>` : null}</div>
+    <main id="main" class="page hero live"><div class="split"><div><h1 aria-live="polite">${h}</h1><p class="lead">${p}</p>
+        ${v.lost || v.note ? html`<p class="lead" role="status">${v.lost ? 'LinkGuard is not answering. Trying again…' : v.note}</p>` : null}</div>
       <aside><ul class="feed" aria-label="Checked just now">${v.feed.map(f => html`<li key=${f.key}><span class="sign"><${Glyph} kind=${f.kind}/></span><span class="min"><b class="clip">${f.name}</b><small class="clip">${f.says}</small></span></li>`)}</ul></aside></div>
       <div class="health"><${LiveLine} pieces=${v.pieces} counts=${v.counts} total=${v.unique} plain=${v.plain} sorted=${v.sorted}/>
         <div class="labels"></div></div></main></div>`;

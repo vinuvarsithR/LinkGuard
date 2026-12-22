@@ -1,5 +1,5 @@
 // Start here: who is using LinkGuard, which screen the address asks for, and the bar at the top.
-import { html, render, useState, useEffect, useMemo, api, useRoute, go, Session, useSession, whenSignedOut, remember } from './lib.js';
+import { html, render, useState, useEffect, useMemo, useRef, api, useRoute, landOnPage, Session, useSession, whenSignedOut, remember } from './lib.js';
 import { Trouble, Wait } from './ui.js';
 import { Overview } from './screens/overview.js';
 import { NewScan } from './screens/newscan.js';
@@ -29,7 +29,7 @@ export function Top({ at, ground = 'white', bare, children }) {
 
 function App() {
   const [session, setSession] = useState(null), [setup, setSetup] = useState(null), [down, setDown] = useState(null);
-  const route = useRoute();
+  const route = useRoute(), moved = useRef(false);
 
   const load = async () => {
     setDown(null);
@@ -45,7 +45,7 @@ function App() {
     }
   };
   useEffect(() => { load(); whenSignedOut(() => setSession(s => s && (s.plain ? { ...s, key_needed: true } : { ...s, user: null, login_required: true }))); }, []);
-  useEffect(() => { scrollTo(0, 0); }, [route.parts.slice(0, 3).join('/')]);
+  useEffect(() => { scrollTo(0, 0); if (moved.current) return landOnPage(); moved.current = true; }, [route.parts.slice(0, 3).join('/')]);
 
   const value = useMemo(() => session && ({ ...session, setup: setup || {}, reload: load, set: setSession,
     has: { schedules: !session.plain, people: !session.plain, connections: !session.plain, email: !session.plain, activity: !session.plain },
@@ -67,7 +67,7 @@ function App() {
 }
 
 function Lost() {
-  return html`<${Top}/><main class="page" style="padding-top:10vh"><${Trouble} error=${{ status: 404, message: 'There is no page at this address. For a link checker, that is embarrassing.' }} retry=${() => go('/')}/></main>`;
+  return html`<${Top}/><main class="page" style="padding-top:10vh"><${Trouble} title="A broken link, here of all places" error=${{ message: 'LinkGuard has no page at this address.' }} way=${['#/', 'Go to the overview']}/></main>`;
 }
 
 // Alert emails link to /?run=ID. From here on it is an ordinary address, so it is still there after signing in.
