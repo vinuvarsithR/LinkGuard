@@ -133,7 +133,8 @@ def account_routes(team: Team) -> APIRouter:
                 "setup_needed": login and not team.accounts.any(),
                 "user": {"id": who.user_id, "name": who.name, "email": who.email, "role": who.role} if who else None,
                 "can": (who or Identity("", "")).can(),
-                "email_ready": team.mail.can_link()}
+                "email_ready": team.mail.can_link(),       # for "Forgot password?" and invites
+                "can_email": team.mail.ready()}            # for the alerts of schedules
 
     def signed_in(request: Request, response: Response, u: dict) -> dict:
         """Start a session for this person: set the cookie and answer like /api/session."""

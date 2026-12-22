@@ -324,7 +324,7 @@ def wait_for(what, seconds=3.0):
 def test_forgotten_password(site, letters):
     site.admin()
     c = site()
-    assert c.get("/api/session").json()["email_ready"] is True
+    assert c.get("/api/session").json()["email_ready"] is True and c.get("/api/session").json()["can_email"] is True
     # a forged Host header must not get into the link, or the token would go to somebody else's server
     r = c.post("/api/forgot-password", json={"email": "asha@acme.com"}, headers={"host": "evil.example.com"})
     assert r.json() == {"ok": True} and wait_for(lambda: letters)
@@ -349,6 +349,6 @@ def test_forgotten_password_tells_nothing_about_who_has_an_account(site, letters
 def test_forgotten_password_without_email_says_so(site):
     site.admin()
     c = site()
-    assert c.get("/api/session").json()["email_ready"] is False
+    assert c.get("/api/session").json()["email_ready"] is False and c.get("/api/session").json()["can_email"] is False
     r = c.post("/api/forgot-password", json={"email": "asha@acme.com"})
     assert r.status_code == 409 and "Ask an admin" in r.json()["detail"]
