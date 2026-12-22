@@ -193,4 +193,10 @@ dialog[open]{animation:rise .22s var(--ease)}
   .health .labels>*{position:static;min-width:0;left:auto!important}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
+@media (max-width:480px){                       /* the name and New scan first, then one row with everything else */
+  .top::after{content:"";order:5;flex-basis:100%}
+  .top nav{flex:1 1 auto}
+  .top .aside{order:10}
+  .top .aside+.aside{display:none}
+}
 @media print{.top nav,.top .btn,.tabs,.applybar{display:none!important}}

@@ -44,7 +44,7 @@ export function statement(d) {
   if (!d.documents) return { h: 'No documents here.', p: 'LinkGuard reads PDF, Word, PowerPoint, Excel, HTML and Markdown files. None were found in this folder or the folders inside it.', none: true };
   if (!d.unique) return { h: 'No links to check.', p: d.unread === d.documents ? `${cap(wmany(d.unread, 'document'))} found, but ${d.unread === 1 ? 'it' : 'none'} could${d.unread === 1 ? ' not' : ''} be read.` : `${cap(docs)} read, and ${d.documents - d.unread === 1 ? 'it has no link in it' : 'none of them has a link in it'}.${missed}`, none: true };
   const h = headline(d);
-  if (d.open) return { h, bad: true, p: d.fixed || d.hand ? sofar(d) : `In ${d.touched < d.documents - d.unread ? `${num(d.touched)} of ${docs}` : d.touched === 1 ? 'one document' : `all ${docs}`}, scanned ${when(d.at)}.${missed}` };
+  if (d.open) return { h, bad: true, p: d.fixed || d.hand ? sofar(d) : `In ${d.touched < d.documents - d.unread ? `${num(d.touched)} of ${docs}` : d.touched === 1 ? 'one document' : d.touched === 2 ? 'both documents' : `all ${docs}`}, scanned ${when(d.at)}.${missed}` };
   if (d.problems) return { h, p: d.fixed ? `The corrected copies are ready.${d.hand ? ` ${sofar({ hand: d.hand })}` : ''} Your own files stay as they are until you say so.` : 'These addresses are printed as plain text, which LinkGuard does not rewrite. The list shows each place and its new address.' };
   return { h, p: `${cap(docs)} checked.${missed}${unk ? ` ${cap(wmany(unk, 'link'))} can’t be checked automatically, usually because the page needs a login.` : ''}` };
 }

@@ -159,16 +159,18 @@ export function LiveLine({ pieces, counts, total, plain, sorted }) {
   const y = h / 2, body = [stretch('track', 0, W, y, sw, 0, 'track')];
 
   if (each && total) {
-    const slot = W / total;
+    const slot = W / total, thin = Math.max(5, Math.min(sw, slot / 4.4));      // short pieces are drawn thinner, or their gaps and waves would close up
     const groups = KINDS.filter(k => pieces.some(p => p.kind === k)).map(k => ({ kind: k, n: pieces.filter(p => p.kind === k).length }));
     const ws = widths(groups, pieces.length, W, gap, W < 700 ? sw * 4 : 158);
     const start = {}; let x = 0;
     groups.forEach((g, i) => { start[g.kind] = { x, w: ws[i] / g.n, i: 0 }; x += ws[i] + gap; });
     const t = sorted && now.t0 ? calm() ? 1 : ease(Math.min(1, (performance.now() - now.t0) / 850)) : 0;
     if (t >= 1) return html`<div ref=${ref}><${Svg} w=${W} h=${h} sw=${sw}>${groups.map(g => stretch(g.kind, start[g.kind].x, ws[groups.indexOf(g)], y, sw, g.n, g.kind))}<//></div>`;
+    const thick = thin + (sw - thin) * t;
+    body[0] = html`<g key="track" stroke-width=${thin}>${stretch('track', 0, W, y, thin)}</g>`;
     pieces.forEach((p, i) => {
-      const s = start[p.kind], from = { x: i * slot, w: Math.max(sw, slot - Math.min(gap, slot * .22)) }, to = { x: s.x + s.w * s.i++, w: s.w };
-      body.push(html`<g key=${p.key} class="drop">${stretch(p.kind, from.x + (to.x - from.x) * t, from.w + (to.w - from.w) * t, y, sw, p.kind === 'wrong' ? 0 : 1)}</g>`);
+      const s = start[p.kind], from = { x: i * slot, w: Math.max(thin, slot - Math.min(gap, slot * .22)) }, to = { x: s.x + s.w * s.i++, w: s.w };
+      body.push(html`<g key=${p.key} class="drop" stroke-width=${r1(thick)}>${stretch(p.kind, from.x + (to.x - from.x) * t, from.w + (to.w - from.w) * t, y, thick, p.kind === 'wrong' ? 0 : 1)}</g>`);
     });
     if (t > 0) body.shift();
   } else if (total) {
