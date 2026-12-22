@@ -12,7 +12,7 @@ export function NewScan({ first }) {
   const [busy, setBusy] = useState(''), [error, setError] = useState(''), [picking, setPicking] = useState(false), [over, setOver] = useState(false);
   const files = useRef(), box = useRef();
   const past = useLoad(first ? null : 'history?limit=200');
-  const links = useLoad(s.has.connections ? 'connections' : null);
+  const links = useLoad(s.has.connections && s.can.scan ? 'connections' : null);
   useEffect(() => { document.title = 'New scan – LinkGuard'; if (!first && box.current) box.current.focus(); }, []);
 
   const start = async (what, body) => {
