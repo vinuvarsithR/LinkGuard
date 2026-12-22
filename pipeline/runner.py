@@ -12,6 +12,7 @@ from .extract import crawl
 from .check import Checker, classify, LABELS
 from .remedy import remediate, decide
 from .writeback import write_report, apply_changes
+from .check import local_target
 
 STAGES = ["extract", "detect", "replace", "verify", "writeback", "review"]
 
@@ -54,6 +55,19 @@ class Run:
         self.writing = threading.RLock()     # two reviewers approving at the same moment: one after the other
         self.state = {"id": run_id, "folder": str(folder), "documents": [], "occurrences": [],
                       "results": {}, "remedies": {}, "counts": {}, "summary": {}, "changes": [], **(info or {})}
+
+    def local_key(self, o: dict) -> str:
+        """One key per target FILE, not per spelling: "setup.md" in a/ and in b/ are different links, and
+        "form.md" in docs/ and "../form.md" in docs/sub/ are the same one. The key is the target's path relative
+        to the scanned folder (fragment and query cut off); targets outside the folder keep their full path."""
+        import os
+        target = local_target(o["url"], str(Path(o["doc_path"]).parent))
+        full = Path(os.path.normpath(os.path.abspath(target)))
+        try:
+            rel = full.relative_to(Path(os.path.abspath(self.folder)))
+            return "file:" + rel.as_posix()
+        except ValueError:
+            return "file:" + full.as_posix()
 
     # ------------------------------------------------------------ events
     def emit(self, kind: str, data: dict | None = None):
@@ -116,6 +130,8 @@ class Run:
                 self.emit("progress", {"stage": "extract", "done": len(st["documents"]), "total": 0})
             for occ in doc.links:
                 d = occ.to_dict()
+                if d["link_type"] == "local_file":
+                    d["key"] = self.local_key(d)
                 d["id"] = len(st["occurrences"])
                 st["occurrences"].append(d)
                 st["counts"][d["key"]] = st["counts"].get(d["key"], 0) + 1
