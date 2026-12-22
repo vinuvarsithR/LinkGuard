@@ -25,7 +25,7 @@ export function Overview() {
   const libs = data.libraries, last = libs.map(l => l.latest), one = libs.length === 1 && last[0];
   const all = Object.fromEntries(['open', 'hand', 'fixed', 'problems', 'unique', 'documents', 'safe', 'look', 'nothing', 'moved'].map(k => [k, sum(last, d => d[k])])), { open, unique: links } = all;
   const counts = last.map(states).reduce((a, c) => { for (const k of KINDS) a[k] = (a[k] || 0) + c[k]; return a; }, {});
-  const fresh = sum(last, d => d.since && d.since.new), broken = libs.filter(l => l.latest.open);
+  const fresh = sum(last, d => d.since && d.since.open), broken = libs.filter(l => l.latest.open);
   const h = libs.length ? headline({ ...all, unknown: counts.unknown }) : 'No folder scanned yet.';
   const where = one ? `${many(one.documents, 'document')} in ${one.source.type === 'demo' ? 'the samples' : one.source.name}, scanned ${when(one.at)}.` : `Across ${many(libs.length, 'folder')} with ${many(all.documents, 'document')}. Last scan ${last.length ? when(last.map(d => d.at).sort().pop()) : 'never'}.`;
   const target = one ? `#/scan/${one.id}` : broken.length ? `#/scan/${broken[0].latest.id}` : '#/scans';
@@ -50,7 +50,7 @@ export function Overview() {
 }
 
 function Library({ l }) {
-  const d = l.latest, fresh = d.since && d.since.new;
+  const d = l.latest, fresh = d.since && d.since.open;
   return html`<li><a href=${'#/scan/' + d.id}><span class="min"><b class="clip">${l.name}</b><small class="clip" title=${l.path}>${many(d.documents, 'document')}, ${when(d.at, { short: true })}</small></span>
     <span class="wide-only"><${MiniLine} counts=${states(d)} w=${440} sw=${8}/></span>
     <span class="r soft">${fresh ? html`<b>${num(fresh)}</b> new` : ''}</span><span class="r soft"><${Left} d=${d}/></span><${Icon} name="next" size=${18}/></a></li>`;

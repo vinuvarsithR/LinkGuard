@@ -62,7 +62,7 @@ export function Changed({ since, id, max = 6 }) {
   if (!since) return null;
   const rest = since.new - Math.min(max, since.links.length), last = when(since.at).replace(' at ', ', ');
   return html`<div class="changed wide"><div class="block-head"><h2>${since.new ? `Broke since ${last}` : `Nothing new since ${last}`}</h2></div>
-    ${since.new ? html`<ul>${since.links.slice(0, max).map(l => html`<li key=${l.key}><a href=${`#/scan/${l.run_id || id}/fixes?link=${encodeURIComponent(l.key)}`}><span class="sign"><${Glyph} kind=${l.group}/></span><span class="min"><b class="clip">${linkName(l)}</b><small class="clip">${l.doc}${l.docs > 1 ? `, and ${l.docs - 1} more` : ''}</small></span></a></li>`)}</ul>` : null}
+    ${since.new ? html`<ul>${since.links.slice(0, max).map(l => html`<li key=${l.key}><a href=${`#/scan/${l.run_id || id}/fixes?link=${encodeURIComponent(l.key)}`}><span class="sign"><${Glyph} kind=${l.state === 'fixed' ? 'fixed' : l.group}/></span><span class="min"><b class="clip">${linkName(l)}</b><small class="clip">${l.state === 'fixed' ? 'Fixed. ' : l.state ? 'To change by hand. ' : ''}${l.doc}${l.docs > 1 ? `, and ${l.docs - 1} more` : ''}</small></span></a></li>`)}</ul>` : null}
     ${rest > 0 ? html`<a class="quiet" href=${`#/scan/${id}/links?show=new`}>${many(rest, 'more', 'more')}</a>` : null}
     ${since.back || since.gone ? html`<p class="soft small">${[since.back ? `${cap(wmany(since.back, 'link'))} ${since.back === 1 ? 'works' : 'work'} again` : '', since.gone ? `${since.back ? '' : ''}${since.back ? word(since.gone) : Word(since.gone)} ${since.gone === 1 ? 'is' : 'are'} no longer in the documents` : ''].filter(Boolean).join(', ')}.</p>` : null}</div>`;
 }

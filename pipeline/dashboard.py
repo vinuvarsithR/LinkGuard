@@ -28,7 +28,7 @@ from starlette.background import BackgroundTask
 from .extract import SUPPORTED
 from .writeback import fixed_files, fixed_name
 
-DIGEST_VERSION = 1
+DIGEST_VERSION = 2
 PROBLEM = ("broken", "wrong")
 GROUPS = ("ok", "broken", "wrong", "unknown")
 NEW_LINKS_KEPT = 50        # details of newly broken links kept in a digest (the count is always exact)
@@ -405,12 +405,14 @@ def make_digest(run_id: str, state: dict, source: dict, at: str) -> dict:
 def compare(view: View, groups_before: dict[str, str], before: dict) -> dict:
     """What changed since the scan before this one, for the same folder.
 
-    new: problems now that were not problems then. Of these, `added` were not in the documents at all last time.
-    back: problems then that work now. gone: problems then whose link is no longer in the documents."""
+    new: problems now that were not problems then. Of these, `added` were not in the documents at all last time, and
+    `open` still wait for a decision. back: problems then that work now. gone: problems then whose link is no longer in
+    the documents."""
     new = [k for k in view.results if view.is_problem(k) and groups_before.get(k) not in PROBLEM]
     old = [k for k, g in groups_before.items() if g in PROBLEM]
-    new.sort(key=lambda k: (k not in groups_before, -len(view.places.get(k, ()))))
+    new.sort(key=lambda k: (k in view.done, k not in groups_before, -len(view.places.get(k, ()))))
     return {"id": before["id"], "at": before["at"], "new": len(new),
+            "open": sum(1 for k in new if k not in view.done),
             "added": sum(1 for k in new if k not in groups_before),
             "back": sum(1 for k in old if view.results.get(k, {}).get("group") == "ok"),
             "gone": sum(1 for k in old if k not in view.results),
@@ -449,11 +451,16 @@ class History:
         self._seen[run_dir.name] = (sig, saved["digest"])
         return saved["digest"]
 
-    def _old_since(self, run_dir: Path) -> dict | None:
-        """The comparison in an outdated digest: approving fixes changes results.json, but not the earlier scan."""
+    def _old_since(self, run_dir: Path, view: View) -> dict | None:
+        """The comparison in an outdated digest. Approving fixes changes results.json but not which links broke, so only
+        their state is brought up to date. None if it has to be made again: it keeps the first 50 links only."""
         try:
             saved = json.loads((run_dir / "digest.json").read_text(encoding="utf-8"))
-            return saved["digest"]["since"] if saved["signature"][0] == DIGEST_VERSION else None
+            since = saved["digest"]["since"] if saved["signature"][0] == DIGEST_VERSION else None
+            if not since or since["new"] > len(since["links"]):
+                return None
+            rows = sorted((view.link_row(r["key"]) for r in since["links"]), key=lambda r: bool(r["state"]))
+            return {**since, "open": sum(not r["state"] for r in rows), "links": rows}
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             return None
 
@@ -479,11 +486,12 @@ class History:
                         continue
                     before = latest.get(source["id"])
                     if before is not None:
-                        since = self._old_since(d)
+                        view = View(state)
+                        since = self._old_since(d, view)
                         if since is None or since.get("id") != before["id"]:
                             if groups[0] != before["id"]:
                                 groups = (before["id"], self._groups(before["id"]))
-                            since = compare(View(state), groups[1], before)
+                            since = compare(view, groups[1], before)
                         digest["since"] = since
                     groups = (d.name, {k: r.get("group", "") for k, r in (state.get("results") or {}).items()})
                     self._save(d, sig, digest)
@@ -605,13 +613,13 @@ def make_router(runs_dir: Path, uploads_dir: Path, demo_dir: Path, settings: dic
 
     @api.get("/api/overview")
     def overview():
-        """The home page: each folder's latest scan, what newly broke, the documents and fixes worth seeing."""
+        """The home page: each folder's latest scan, what newly broke and still waits, the documents and fixes worth seeing."""
         digests = history.all()
         libs = libraries(digests)
         shown = {lib["id"] for lib in libs}
         where = {lib["latest"]["id"]: lib["name"] for lib in libs}
         new = [{**row, "run_id": lib["latest"]["id"], "library": lib["name"]}
-               for lib in libs for row in (lib["latest"]["since"] or {}).get("links", [])]
+               for lib in libs for row in (lib["latest"]["since"] or {}).get("links", []) if not row["state"]]
         docs = [{**row, "run_id": lib["latest"]["id"], "library": lib["name"]}
                 for lib in libs for row in lib["latest"]["worst"]]
         docs.sort(key=lambda r: (-r["open"], -r["hand"]))

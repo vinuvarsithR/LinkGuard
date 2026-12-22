@@ -204,6 +204,23 @@ def test_more_newly_broken_links_than_the_summary_keeps(disk):
     assert r["counts"]["new"] == r["total"] == len(r["rows"]) == 70
 
 
+@pytest.mark.parametrize("many", [3, 70])
+def test_a_fixed_link_leaves_the_list_of_new_problems(disk, many):
+    """...on the home page. The scan itself goes on saying that it broke, and that it is fixed. (Above 50 links the
+    comparison is made again, below that it is brought up to date.)"""
+    links = {f"http://x/{i}": ("ok", DOC, []) for i in range(many)}
+    broken = {k: ("broken", DOC, [offer(k + "/new")]) for k in links}
+    save(disk.runs, "20261213-080000-aaaa", scan(disk.docs, links))
+    save(disk.runs, "20261220-080000-bbbb", scan(disk.docs, broken))
+    first = disk.api().get("/api/overview").json()["new"][0]["key"]
+    assert disk.history.all()[0]["since"]["open"] == many
+    save(disk.runs, "20261220-080000-bbbb", scan(disk.docs, broken, changes=[change("a.docx", first, first + "/new")]))
+    since, home = disk.history.all()[0]["since"], disk.api().get("/api/overview").json()
+    assert (since["new"], since["open"]) == (many, many - 1)
+    assert first not in [r["key"] for r in home["new"]] and len(home["new"]) == min(many - 1, dashboard.NEW_LINKS_KEPT)
+    assert {r["key"]: r["state"] for r in since["links"]}.get(first, "fixed") == "fixed"
+
+
 def test_the_summary_follows_the_scan(disk):
     run = "20261220-080000-aaaa"
     save(disk.runs, run, scan(disk.docs, MIXED))
