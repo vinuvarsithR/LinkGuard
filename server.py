@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Request
@@ -21,6 +22,7 @@ from pipeline.runner import Run
 from pipeline.snapshots import SnapshotStore
 from pipeline.models import Models
 from pipeline.linkdb import LinkDB
+from pipeline.check import share_host
 from pipeline.extract import SUPPORTED
 from pipeline.writeback import fixed_files
 from pipeline.dashboard import make_router
@@ -91,7 +93,15 @@ def get_store(name: str) -> SnapshotStore:
         _stores[name] = SnapshotStore(WORK / f"{name}.db")
     return _stores[name]
 
-app = FastAPI(title="LinkGuard", docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    startup()
+    yield
+    team.scheduler.stop()
+
+
+app = FastAPI(title="LinkGuard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 runs: dict[str, Run] = {}      # scans in memory, the last used one at the end
 KEEP_OPEN = 30                 # finished scans kept in memory; others are read from disk when somebody opens them
 _runs_lock = threading.Lock()
@@ -130,6 +140,9 @@ def folder_allowed(folder: Path) -> bool:
     roots = SETTINGS.get("allowed_roots") or []
     if not roots:
         return True
+    host = share_host(str(folder)).lower()
+    if host and host not in {share_host(str(r)).lower() for r in roots}:
+        return False                 # not even looked at: Windows would sign in to that server with our own account
     f = folder.resolve()
     return any(f == Path(r).resolve() or Path(r).resolve() in f.parents for r in roots)
 
@@ -139,7 +152,6 @@ def start_demo_site():
     threading.Thread(target=demo_site.run, daemon=True).start()
 
 
-@app.on_event("startup")
 def startup():
     RUNS.mkdir(parents=True, exist_ok=True)
     UPLOADS.mkdir(parents=True, exist_ok=True)
@@ -252,14 +264,14 @@ def launch_scheduled(s: dict) -> Run:
 
 def check_folder(folder: Path, who: Identity | None = None):
     """May this folder be scanned (by this person)? Raises with the reason if not."""
-    if not folder.exists() or not folder.is_dir():
-        raise Problem(f"Folder not found: {folder}", field="folder")
     if not folder_allowed(folder):
         raise Problem("This folder is outside the allowed_roots in settings.json", status=403, field="folder")
     if who is not None and not SETTINGS.get("allowed_roots") and not who.may("manage"):
         # on a team server an empty list means "nobody has decided yet", not "the whole disk for everyone"
         raise Problem("Only an admin can scan any folder on the server. Ask an admin to add this folder to "
                       "allowed_roots in settings.json, or upload the files instead.", status=403, field="folder")
+    if not folder.is_dir():          # last, so that nobody can find out which other folders there are
+        raise Problem(f"Folder not found: {folder}", field="folder")
 
 
 @app.post("/api/run")

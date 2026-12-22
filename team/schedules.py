@@ -207,8 +207,9 @@ class Schedules:
                 "email": r["email"]}
 
     def public(self, s: dict) -> dict:
-        last = self.db.one("SELECT * FROM schedule_runs WHERE schedule_id=? ORDER BY id DESC LIMIT 1", s["id"])
-        running = last if last and last["status"] == "running" else None
+        newest = self.db.all("SELECT * FROM schedule_runs WHERE schedule_id=? ORDER BY id DESC LIMIT 2", s["id"])
+        running = next((r for r in newest if r["status"] == "running"), None)
+        last = next((r for r in newest if r["status"] != "running"), None)      # the last one with a result
         return {k: s[k] for k in ("id", "name", "enabled", "source", "repeat", "time", "weekdays", "month_day",
                                   "timezone", "private", "alert", "recipients", "created_by")} | {
             "when": in_words(s), "next_run_at": iso(s["next_run_at"]),

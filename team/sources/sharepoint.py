@@ -238,7 +238,7 @@ class SharePoint:
             if r.status_code == 200:
                 return "OK", f"it is in the SharePoint library {self.s['library']}"
             if r.status_code == 404:
-                return "HARD_BROKEN", f"it is not in the SharePoint library {self.s['library']} any more"
+                return "LOCAL_MISSING", f"it is not in the SharePoint library {self.s['library']} any more"
             return None
         token = base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").rstrip("=")
         r = self.graph.call("GET", f"/shares/u!{token}/driveItem", params={"$select": "id,name"})

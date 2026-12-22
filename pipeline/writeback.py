@@ -22,7 +22,8 @@ def sha(path: Path) -> str:
 
 
 def now() -> str:
-    return dt.datetime.now().isoformat(timespec="seconds")
+    """The local time with its distance from UTC: the server can be in another time zone than the person who reads it."""
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------- DOCX

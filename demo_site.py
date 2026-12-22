@@ -197,7 +197,7 @@ async def snapshot(ts: str, rest: str, request: Request):
 
 def run():
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="error")       # a warning for each https try would only puzzle
 
 
 if __name__ == "__main__":

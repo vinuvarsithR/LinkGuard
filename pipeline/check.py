@@ -37,7 +37,7 @@ LABELS = {
     "SSL_ERROR": ("Security certificate error", "broken"),
     "HARD_BROKEN": ("Page gone (404/410)", "broken"),
     "SERVER_ERROR": ("Server error", "broken"),
-    "LOCAL_MISSING": ("Local file missing", "broken"),
+    "LOCAL_MISSING": ("File missing", "broken"),
     "BLOCKED": ("Blocked / can't verify", "unknown"),
     "PARKED": ("Parked / for-sale domain", "wrong"),
     "REDIRECT_HOMEPAGE": ("Sent to homepage", "wrong"),

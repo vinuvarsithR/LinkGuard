@@ -122,7 +122,7 @@ def test_what_is_new_still_and_fixed(site, docs, outbox):
     assert (first["status"], first["new"], first["still"], first["fixed"], first["email"]) == ("ok", 2, 0, 0, "sent")
     to, subject, text, html = outbox.pop()
     assert to == ["it@acme.com"] and subject == "First scan of HR policies: 2 broken links"
-    assert "- missing-form.md\n  Local file missing. In leave.md, policy.md\n" in text
+    assert "- missing-form.md\n  File missing. In leave.md, policy.md\n" in text
     assert str(docs) not in text and str(docs) not in html          # names as people know them, not server paths
 
     again = run_now(site, c, s["id"])
@@ -281,9 +281,29 @@ def test_a_scan_cut_off_by_a_restart_is_done_again_once(site, docs, outbox):
         assert bool(schedules.due()) is expected_queued
     assert run_now(site, c, s["id"])["status"] == "ok"
     schedules.begin(s["id"])
+    assert c.get("/api/schedules").json()[0]["last"]["status"] == "ok"         # the last result, not the scan that is running
     sched.recover()
     assert schedules.due()                             # it worked in between, so try again
     sched.active = None
+
+
+def test_run_now_does_not_wait_for_the_next_step(site, docs, outbox, monkeypatch):
+    c = site()
+    s = add(c, docs)
+    monkeypatch.setattr(scheduler_mod, "TICK", 60)
+    site.team.scheduler.start()
+    try:
+        c.post(f"/api/schedules/{s['id']}/run")
+        [now] = c.get("/api/schedules").json()
+        assert now["running_run_id"] or now["last"]                 # it has begun before the page asks again
+        deadline = time.time() + 20
+        while not outbox and time.time() < deadline:
+            time.sleep(0.05)
+        assert outbox and c.get(f"/api/schedules/{s['id']}/history").json()[0]["status"] == "ok"
+    finally:
+        site.team.scheduler.stop()
+        site.team.scheduler._thread.join(5)
+        site.team.scheduler._thread = None
 
 
 def test_missed_runs_are_made_up_once(site, docs, outbox):

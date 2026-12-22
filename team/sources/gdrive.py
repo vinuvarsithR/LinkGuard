@@ -292,7 +292,7 @@ class GoogleDrive:
         if r.status_code != 200:
             return None                  # "not found" also means "not shared with LinkGuard"
         if json_of(r).get("trashed"):
-            return "HARD_BROKEN", "it is in the Google Drive bin"
+            return "LOCAL_MISSING", "it is in the Google Drive bin"
         return "OK", "it is in Google Drive"
 
 

@@ -337,7 +337,7 @@ def test_links_into_the_library_are_looked_up_there(site, microsoft, no_internet
         "/etc/passwd": "NOT_CHECKED",
         f"{DOCS}/Policies/Travel.docx?web=1": "OK",
         f"https://{HOST}/:w:/r/sites/HR/Shared%20Documents/Policies/Travel.docx?d=w1&csf=1": "OK",
-        f"{DOCS}/Policies/Budget.docx": "HARD_BROKEN",            # moved to Archive/2026
+        f"{DOCS}/Policies/Budget.docx": "LOCAL_MISSING",          # moved to Archive/2026
         share: "OK",
         f"https://{HOST}/sites/Sales/Prices.docx": "OK",          # another site: asked like any page (the stand-in says yes)
     }
@@ -610,7 +610,7 @@ def test_scanning_google_drive(site, google, no_internet):
     assert s["by_name"]["Guide"]["doc_type"] == "gdoc" and s["by_name"]["Numbers"]["doc_type"] == "gsheet"
     assert s["by_name"]["secret.docx"]["why"] == "its owner does not allow downloads"
     labels = {u: r["label"] for u, r in s["by_url"].items()}
-    assert labels[f"https://docs.google.com/document/d/{binned}/edit"] == "HARD_BROKEN"           # in the bin
+    assert labels[f"https://docs.google.com/document/d/{binned}/edit"] == "LOCAL_MISSING"         # in the bin
     assert labels[f"https://drive.google.com/file/d/{sheet}/view"] == "OK"
     assert labels["https://docs.google.com/document/d/1Somebody_Elses_Document/edit"] == "OK"     # asked on the web
     assert not any(u.startswith("archive.org https://d") for u in no_internet)

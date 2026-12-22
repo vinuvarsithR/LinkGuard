@@ -418,6 +418,7 @@ def schedule_routes(team: Team) -> APIRouter:
     @r.post("/{schedule_id}/run")
     def run_now(schedule_id: int):
         team.schedules.run_soon(schedule_id)
+        team.scheduler.look_now()
         return {"queued": True}
 
     @r.get("/{schedule_id}/history")

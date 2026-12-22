@@ -15,7 +15,7 @@ from .common import Problem, plural
 from .mail import alert_message, failure_message, spell_time
 from .schedules import Schedules, in_words, zone
 
-TICK = 10                          # seconds between two steps
+TICK = 10                          # seconds between two steps while nothing is running
 LONGEST_SCAN = 24 * 3600
 KEEP_REPORTS = 60                  # per schedule; older ones are deleted, except where fixes were approved
 RETRY = (60, 300, 1800, 7200, 21600, 43200)      # an email that could not be sent is tried again after these seconds
@@ -27,7 +27,9 @@ class Scheduler:
         """launch(schedule) starts the scan and returns its Run; it raises Problem when that is not possible."""
         self.team, self.launch = team, launch
         self.active: tuple | None = None        # (schedule, id in schedule_runs, Run, when it started)
-        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._stopped = False
+        self._wake, self._looked = threading.Event(), threading.Event()
 
     @property
     def schedules(self) -> Schedules:
@@ -35,13 +37,27 @@ class Scheduler:
 
     def start(self):
         self.recover()
-        threading.Thread(target=self._loop, name="scheduler", daemon=True).start()
+        self._stopped = False
+        self._thread = threading.Thread(target=self._loop, name="scheduler", daemon=True)
+        self._thread.start()
 
     def stop(self):
-        self._stop.set()
+        self._stopped = True
+        self._wake.set()
+
+    def look_now(self):
+        """After "Run now": start what is due at once, and come back when that has happened."""
+        if self._thread:
+            self._looked.clear()
+            self._wake.set()
+            self._looked.wait(3)
 
     def _loop(self):
-        while not self._stop.wait(TICK):
+        while True:
+            self._wake.wait(1 if self.active else TICK)
+            self._wake.clear()
+            if self._stopped:
+                return
             try:
                 self.tick()
             except Exception:                   # a bug here must not end scheduled scans for good
@@ -71,6 +87,7 @@ class Scheduler:
             s = self.schedules.due()
             if s and self.schedules.claim(s):
                 self._begin(s)
+        self._looked.set()
         self._send_waiting()
 
     # ------------------------------------------------------------ one scan

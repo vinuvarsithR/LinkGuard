@@ -1,5 +1,6 @@
 """Regression tests for lost fixes, offline scans, linked documents, JavaScript pages and private addresses.
 No network needed.   Run:  python -m pytest -q"""
+import datetime as dt
 import sys
 from pathlib import Path
 
@@ -253,6 +254,8 @@ def test_replace_and_undo(tmp_path):
     assert "https://new/it" in it.read_text()                               # the other file is still fixed
     log = (run / "replace_log.csv").read_text()
     assert log.count("replace,") == 2 and log.count("undo,") == 1
+    at = dt.datetime.fromisoformat(overview(run)[0]["replaced_at"])         # readable from another time zone as well
+    assert at.utcoffset() is not None and abs(dt.datetime.now(dt.timezone.utc) - at) < dt.timedelta(minutes=5)
 
 
 def test_replace_skips_a_file_edited_after_the_scan(tmp_path):

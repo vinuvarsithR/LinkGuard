@@ -389,7 +389,12 @@ def test_reviewers_only_scan_folders_an_admin_allowed(site, tmp_path, monkeypatc
     assert admin.post("/api/run", json=body).status_code == 200
     monkeypatch.setitem(server.SETTINGS, "allowed_roots", [str(tmp_path / "shared")])
     assert ravi.post("/api/run", json=body).status_code == 200
-    assert ravi.post("/api/run", json=body | {"folder": str(tmp_path)}).status_code == 403
+    looked_at = []
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False, was=Path.resolve: looked_at.append(str(self)) or was(self))
+    for other in (tmp_path, tmp_path / "is-this-here", "//evil/share", r"\\evil\share"):
+        r = ravi.post("/api/run", json=body | {"folder": str(other)})
+        assert r.status_code == 403 and "allowed_roots" in r.json()["detail"], other       # and not whether it exists
+    assert not [p for p in looked_at if "evil" in p]        # Windows would sign in to that server just by looking
     up = ravi.post("/api/upload", files={"files": ("a.md", b"# hi")}).json()
     assert ravi.post("/api/run", json=body | {"folder": up["folder"]}).status_code == 200
     assert len(started) == 3

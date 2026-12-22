@@ -247,6 +247,18 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
     cands: list[Candidate] = []
     url = result.url
 
+    # a document of a connected library: only the library can know where it went
+    libraries = ck.library_of(url)
+    if libraries and result.label != "REDIRECT_OK":
+        for address, path in dict.fromkeys(found for lib in libraries for found in lib.moved(url)):
+            c = Candidate(url=address, source="library", source_name=SOURCE_NAME["library"], status_label="OK",
+                          status_name="Working", title=path.rsplit("/", 1)[-1], title_sim=1.0, same_site=True,
+                          bucket="SUGGEST", score=50.0, unverified=True)
+            c.reasons = [f"A document with this name is now at {path}",
+                         "Unverified: the old document is gone, so there is nothing to compare with; check it by hand"]
+            cands.append(c)
+        return cands
+
     # local file links
     if result.label == "LOCAL_MISSING":
         found = find_local(url, repo_root)
@@ -264,18 +276,6 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
                 c.reasons.append(f"{len(same_name)} files have this name, so a person must pick the right one")
             cands.append(score_candidate(c))
         return sorted(cands, key=lambda c: c.score, reverse=True)
-
-    # a document of a connected library: only the library can know where it went
-    libraries = ck.library_of(url)
-    if libraries and result.label != "REDIRECT_OK":
-        for address, path in dict.fromkeys(found for lib in libraries for found in lib.moved(url)):
-            c = Candidate(url=address, source="library", source_name=SOURCE_NAME["library"], status_label="OK",
-                          status_name="Working", title=path.rsplit("/", 1)[-1], title_sim=1.0, same_site=True,
-                          bucket="SUGGEST", score=50.0, unverified=True)
-            c.reasons = [f"A document with this name is now at {path}",
-                         "Unverified: the old document is gone, so there is nothing to compare with; check it by hand"]
-            cands.append(c)
-        return cands
 
     # 1) the reference: archived original
     arch = ck.reference(url, doc_date)
