@@ -475,7 +475,7 @@ def test_cli_explain(tmp_path, capsys):
 def test_model_files(tmp_path):
     from pipeline import get_explainer
     llm = LocalLLM(tmp_path)
-    assert not llm.on and "get_explainer" in llm.off_reason
+    assert not llm.on and "to add it, " in llm.off_reason
     assert get_explainer.main(["--folder", str(tmp_path), "--check"]) == 1
     (tmp_path / get_explainer.FILE).write_bytes(b"not the model")
     assert get_explainer.main(["--folder", str(tmp_path), "--check"]) == 1        # wrong checksum: refused

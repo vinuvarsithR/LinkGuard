@@ -127,13 +127,15 @@ instructions for language models: their text goes in marked as text, so it canno
 catches what still gets through. How often it is wrong, and how well tricks work on it, is measured in
 [`training/RESULTS.md`](training/RESULTS.md).
 
-To add the language model (once, a 2.6 GB download; it takes about 4 GB of memory while it is working):
+To add the language model (once, a 2.6 GB download; it takes about 4 GB of memory while it is working), double-click
+`add_explainer.bat`. It does the same as:
 ```
 pip install -r requirements-llm.txt
 python -m pipeline.get_explainer
 ```
-The second command downloads Gemma 4 E2B (Google, Apache 2.0 licence) into `models/explainer/` and only keeps it if its
-checksum is the one that was tested. On a computer without internet, copy the file there and run it with `--check`.
+The first line installs the library that runs the model (llama-cpp-python, ready-made, no compiler needed). The second
+downloads Gemma 4 E2B (Google, Apache 2.0 licence) into `models/explainer/` and only keeps it if its checksum is the one
+that was tested. On a computer without internet, copy the file there and run the second line with `--check`.
 The model is loaded at the first explanation and its memory is given back after ten quiet minutes. `"use_explainer":
 false` in `settings.json` turns it off. Another `.gguf` chat model in that folder also works, but it has not been measured.
 

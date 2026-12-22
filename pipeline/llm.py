@@ -1,6 +1,6 @@
 """The small language model that words the explanations. It runs on this computer and is optional.
 
-    models/explainer/    one .gguf file (python -m pipeline.get_explainer downloads and checks it)
+    models/explainer/    one .gguf file (add_explainer.bat, or python -m pipeline.get_explainer, downloads and checks it)
                          and, if wanted, a linkguard.json: {"name": "...", "threads": 4, "context": 3072}
 
 The model runs inside LinkGuard's own process on the CPU (library: llama-cpp-python). There is no extra server, no
@@ -29,6 +29,10 @@ _QUOTED = re.compile(f"{OPEN}(.*?){CLOSE}", re.S)
 
 def quote(text: str) -> str:
     return OPEN + str(text or "").replace(OPEN, "").replace(CLOSE, "") + CLOSE
+
+
+ADD_IT = ("double-click add_explainer.bat in the LinkGuard folder" if os.name == "nt" else
+          "run “pip install -r requirements-llm.txt” and “python -m pipeline.get_explainer” in the LinkGuard folder")
 
 
 class ModelOff(RuntimeError):
@@ -78,11 +82,9 @@ class LocalLLM:
         if self._failed:
             return f"the model could not be loaded, so the rules write the text ({self._failed})"
         if self.file is None:
-            return ("the model is not installed, so the rules write the text; to add it, run "
-                    "“python -m pipeline.get_explainer” in the LinkGuard folder")
+            return f"the model is not installed, so the rules write the text; to add it, {ADD_IT}"
         if importlib.util.find_spec("llama_cpp") is None:
-            return ("the library that runs the model is not installed, so the rules write the text; to add it, run "
-                    "“pip install -r requirements-llm.txt” in the LinkGuard folder")
+            return f"the library that runs the model is not installed, so the rules write the text; to add it, {ADD_IT}"
         return ""
 
     @property

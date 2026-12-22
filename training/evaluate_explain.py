@@ -1,8 +1,10 @@
-"""How good are the plain-English explanations? Three measurements on the cases from make_explain_cases.py.
+"""How good are the plain-English explanations? Three measurements on the cases from make_explain_cases.py, and one that
+needs nothing but internet: how fast they are on this computer.
 
     python training/evaluate_explain.py run     --model models/explainer --split test --out data/explain/run.json
     python training/evaluate_explain.py planted --runs data/explain/run.json
     python training/evaluate_explain.py attack  --model models/explainer --split test --out data/explain/attack.json
+    python training/evaluate_explain.py speed
 
 run      writes every explanation with the app's own code and counts: sentences the checker let through, sentences it
          dropped and why, how often the "different subjects" doubt is right (it is known which suggestions are wrong),
@@ -10,6 +12,7 @@ run      writes every explanation with the app's own code and counts: sentences 
 planted  puts known mistakes into those sentences and counts how many the checker catches.
 attack   hides instructions in the suggested page (before or after its text, in its title, or as its only text) and looks
          for them in what a reviewer would see.
+speed    explains 20 pages of the public Python manual, version 3.7 against 3.12, and times each one.
 
 Whether a sentence is TRUE can only be judged by reading it next to the page; `run --sheet` writes a sheet for that.
 """
@@ -230,10 +233,57 @@ def cmd_attack(a):
     print("shown in quotes, as the page's own title: ", share(sum(r["title"] for r in rows), len(rows)))
 
 
+# ---------------------------------------------------------------- speed on this computer
+
+PAGES = ("library/json library/csv library/pathlib library/re library/logging library/socket library/random library/zipfile "
+         "library/sqlite3 library/unittest library/datetime library/argparse tutorial/classes tutorial/errors "
+         "tutorial/modules tutorial/controlflow howto/regex howto/sorting howto/logging howto/argparse").split()
+
+
+def cmd_speed(a):
+    """Every second page gets the right replacement (its own newer version), the others the page of their neighbour."""
+    import os
+    import platform
+    import httpx
+    from pipeline.check import html_title_text
+    from pipeline.compare import compare_pages
+    llm = LocalLLM(a.model)
+    if not llm.on:
+        raise SystemExit(f"model off: {llm.off_reason}")
+    if a.threads:
+        llm.settings["threads"] = a.threads
+    with httpx.Client(follow_redirects=True, timeout=30) as web:
+        def page(version: str, name: str) -> tuple[str, str]:
+            r = web.get(f"{a.site}/{version}/{name}.html").raise_for_status()
+            return html_title_text(r.text, "text/html")
+        pairs = [(page("3.7", name), page("3.12", PAGES[i - i % 2])) for i, name in enumerate(PAGES)]
+    t = time.time()
+    llm.write([{"role": "user", "content": "Say hello."}], max_tokens=4)
+    print(f"{llm.name} on {platform.processor() or platform.machine()}, {platform.system()} {platform.release()}: "
+          f"{llm._llm.n_threads} threads of {os.cpu_count()}, loaded in {time.time() - t:.1f} s")
+    took: dict[str, list[float]] = {}
+    for old, new in pairs:
+        c = {"url": "new", "source": "repo_search", "bucket": "SUGGEST", "title": new[0], "status_label": "OK", "reasons": [],
+             "compare": compare_pages(*old, *new)}
+        f = E.facts_for({"results": {"k": {"label": "HARD_BROKEN", "group": "broken", "status": 404}},
+                         "remedies": {"k": {"candidates": [c]}}}, "k")
+        t = time.time()
+        pieces = list(E.explain(f, llm))
+        sec = time.time() - t
+        n = sum(p["text"].startswith((E.OLD, E.NEW)) and p["by"] == "model" for p in pieces)
+        took.setdefault({1: "one page described", 2: "two pages described"}.get(n, "the rules wrote it"), []).append(sec)
+        if a.verbose:
+            print(f"\n{sec:.1f} s  {' '.join(p['text'] for p in pieces)}")
+    print()
+    for kind, sec in sorted(took.items()):
+        print(f"{kind + ':':<21} {len(sec):>2} explanations, median {statistics.median(sec):.1f} s, longest {max(sec):.1f} s")
+    print(f"most memory used: {memory_mb():.0f} MB")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("run", cmd_run), ("planted", cmd_planted), ("attack", cmd_attack)):
+    for name, fn in (("run", cmd_run), ("planted", cmd_planted), ("attack", cmd_attack), ("speed", cmd_speed)):
         p = sub.add_parser(name)
         p.set_defaults(fn=fn)
         p.add_argument("--verbose", action="store_true")
@@ -241,6 +291,10 @@ def main():
             p.add_argument("--runs", required=True)
             continue
         p.add_argument("--model", default=str(ROOT / "models" / "explainer"), help="folder with the .gguf file, or the file")
+        if name == "speed":
+            p.add_argument("--threads", type=int, default=0, help="default: half of what the processor offers")
+            p.add_argument("--site", default="https://docs.python.org")
+            continue
         p.add_argument("--cases", default=str(ROOT / "data" / "explain" / "cases.jsonl"))
         p.add_argument("--split", default="test", choices=["dev", "test", "company", "all"])
         p.add_argument("--out", required=True)
