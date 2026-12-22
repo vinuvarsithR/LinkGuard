@@ -411,4 +411,5 @@ if __name__ == "__main__":
     print(team.welcome(PORT, https=bool(cert)))
     uvicorn.run(app, host=host, port=PORT, log_level="warning", ssl_certfile=cert or None, ssl_keyfile=cert_key or None,
                 # addresses of proxies whose X-Forwarded-* headers may be believed
-                forwarded_allow_ips=SETTINGS.get("trusted_proxies") or "127.0.0.1")
+                forwarded_allow_ips=SETTINGS.get("trusted_proxies") or "127.0.0.1",
+                timeout_graceful_shutdown=5)       # when stopped, do not wait half a minute for idle browsers

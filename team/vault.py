@@ -39,7 +39,7 @@ class Vault:
                     key = self.key_file.read_bytes().strip()
                 else:
                     key = Fernet.generate_key()
-                    self.key_file.parent.mkdir(parents=True, exist_ok=True)
+                    self.key_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     # created readable by this account only; O_EXCL: never overwrite a key another process just made
                     fd = os.open(self.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(fd, "wb") as f:

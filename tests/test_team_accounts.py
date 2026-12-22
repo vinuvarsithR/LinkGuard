@@ -1,4 +1,5 @@
 """Logins, roles and the request checks. No network needed.   Run:  python -m pytest -q"""
+import os
 import sys
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from conftest import GOOD
 from team import accounts as accounts_mod
 from team.access import COOKIE, RULES, need_for
 from team.common import Problem
+from team.store import Store
 
 def a_finished_scan(tmp_path) -> tuple[str, Path]:
     """One document with one broken link and a suggested fix, scanned earlier and saved on disk."""
@@ -169,6 +171,17 @@ def test_nothing_in_the_database_lets_you_sign_in(site):
 
 
 # ---------------------------------------------------------------- invites, resets, passwords
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows goes by the permissions of the folder")
+def test_other_accounts_on_the_server_cannot_read_the_database(tmp_path):
+    work = tmp_path / "workspace"
+    db = Store(work / "team.db")
+    db.set_setting("public_url", "https://linkguard.acme.com")
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in (work, *work.iterdir())}
+    db.close()
+    assert modes.pop("workspace") == "0o700"
+    assert "team.db-wal" in modes and set(modes.values()) == {"0o600"}
+
 
 def test_invite_link_works_once(site):
     admin = site.admin()
