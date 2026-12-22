@@ -40,6 +40,9 @@ rules only.
 A link is an underlined phrase, so LinkGuard draws every link as a line, the same way on every screen: solid blue
 works, red with gaps is broken, an amber wave opens the wrong page, grey dots can't be checked, and a blue line with
 a sleeve on it was fixed.
+
+![The overview after a scan of a made-up company's documents](docs/screens/home.png)
+
 - **Overview**: all your folders at their latest scan, what broke since the scan before, the documents to look at
   first, and the fixes made so far with who backed each one: the rules, the match model (model 2), the search model
   (model 1), or only the person who approved it.
