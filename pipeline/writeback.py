@@ -165,12 +165,59 @@ def fixer_for(suffix: str):
 
 # ---------------------------------------------------------------- apply
 
-def apply_changes(run_dir: Path, approved: list[dict]) -> list[dict]:
-    """approved: [{doc_path, old_raw, new_url, key, source, score, bucket, evidence, reviewer}]"""
+def _rel_name(src: Path, root: Path | None) -> Path:
+    """Where a document's fixed copy and backup go inside the run folder.
+
+    Keeps the document's path below the scanned folder, so hr/policy.md and it/policy.md never land on the same
+    file. A document outside the folder (should not happen) gets a short hash of its full path as a parent folder."""
+    if root is not None:
+        try:
+            return src.resolve().relative_to(Path(root).resolve())
+        except ValueError:
+            pass
+    return Path("_outside_" + hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:10]) / src.name
+
+
+def fixed_name(rel: Path) -> Path:
+    return rel.with_name(rel.stem + ".fixed" + rel.suffix)
+
+
+def load_manifest(run_dir: Path) -> dict:
+    """applied.json: every approved change per document, across all rounds of approval.
+    {doc_path: {"rel": "...", "original_sha": "...", "mapping": {old_raw: new_url}}}"""
+    p = Path(run_dir) / "applied.json"
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return {}
+
+
+def save_manifest(run_dir: Path, manifest: dict):
+    p = Path(run_dir) / "applied.json"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+def fixed_files(run_dir: Path) -> list[str]:
+    """Fixed copies of this run, as paths relative to run_dir/fixed (forward slashes)."""
+    out = Path(run_dir) / "fixed"
+    if not out.exists():
+        return []
+    return sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+
+
+def apply_changes(run_dir: Path, approved: list[dict], root: Path | None = None) -> list[dict]:
+    """approved: [{doc_path, old_raw, new_url, key, source, score, bucket, evidence, reviewer}]
+
+    Every round of approval adds to the earlier ones: the fixed copy is always rebuilt from the untouched backup of
+    the original with ALL changes approved so far for that document (a later approval of the same old link wins).
+    root: the scanned folder; fixed copies and backups keep the document's path below it."""
+    run_dir = Path(run_dir)
     out_dir = run_dir / "fixed"
     bak_dir = run_dir / "backup"
     out_dir.mkdir(parents=True, exist_ok=True)
     bak_dir.mkdir(parents=True, exist_ok=True)
+    manifest = load_manifest(run_dir)
     by_doc: dict[str, list[dict]] = {}
     for a in approved:
         by_doc.setdefault(a["doc_path"], []).append(a)
@@ -178,15 +225,21 @@ def apply_changes(run_dir: Path, approved: list[dict]) -> list[dict]:
     log = []
     for doc_path, items in by_doc.items():
         src = Path(doc_path)
-        backup = bak_dir / src.name
+        entry = manifest.get(doc_path)
+        rel = Path(entry["rel"]) if entry else _rel_name(src, root)
+        backup = bak_dir / rel
         if not backup.exists():
+            backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, backup)
-        dst = out_dir / (src.stem + ".fixed" + src.suffix)
-        mapping = {}
+        dst = out_dir / fixed_name(rel)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if entry is None:
+            entry = manifest[doc_path] = {"rel": rel.as_posix(), "original_sha": sha(backup), "mapping": {}}
+        mapping = dict(entry["mapping"])
         for it in items:
             if it.get("clickable"):
                 mapping[it["old_raw"]] = it["new_url"]
-        before = sha(src)
+        before = entry["original_sha"]
         counts = {}
         error = ""
         try:
@@ -194,9 +247,13 @@ def apply_changes(run_dir: Path, approved: list[dict]) -> list[dict]:
                 fixer = fixer_for(src.suffix)
                 if fixer is None:
                     raise ValueError(f"no writer for {src.suffix} files")
-                counts = fixer(src, dst, mapping)
+                tmp = dst.with_name("~part-" + dst.name)
+                counts = fixer(backup, tmp, mapping)
+                tmp.replace(dst)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
+        if not error:
+            entry["mapping"] = mapping
         after = sha(dst) if dst.exists() else ""
         for it in items:
             if not it.get("clickable"):
@@ -208,15 +265,16 @@ def apply_changes(run_dir: Path, approved: list[dict]) -> list[dict]:
             else:
                 status = "not found in file"
             log.append({
-                "time": now(), "file": src.name, "location": it.get("location", ""),
+                "time": now(), "file": rel.as_posix(), "location": it.get("location", ""),
                 "old_url": it["old_raw"], "new_url": it["new_url"],
                 "candidate_source": it.get("source", ""), "score": it.get("score", ""),
                 "decision": it.get("bucket", ""), "approved_by": it.get("reviewer", "reviewer"),
                 "evidence": it.get("evidence", ""), "hash_before": before[:16],
                 "hash_after": after[:16] if status == "applied" else "",
-                "backup": str(backup.name), "output": dst.name if status == "applied" else "",
+                "backup": rel.as_posix(), "output": fixed_name(rel).as_posix() if status == "applied" else "",
                 "status": status,
             })
+    save_manifest(run_dir, manifest)
     write_log(run_dir, log)
     return log
 

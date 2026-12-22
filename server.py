@@ -20,6 +20,8 @@ from pipeline.snapshots import SnapshotStore
 from pipeline.models import Models
 from pipeline.linkdb import LinkDB
 from pipeline.extract import SUPPORTED
+from pipeline.writeback import fixed_files
+from pipeline.netconfig import checker_network_kwargs, is_shared_host, status as network_status
 
 ROOT = Path(__file__).parent
 WORK = ROOT / "workspace"
@@ -52,6 +54,7 @@ def load_settings() -> dict:
 
 SETTINGS = load_settings()
 PORT = int(SETTINGS["port"])
+SHARED = is_shared_host(SETTINGS["host"])   # reachable from other machines: refuse private addresses by default
 _linkdb: LinkDB | None = None
 
 
@@ -142,7 +145,8 @@ def setup():
     m = get_models()
     return {"models": m.status if m else {"all": "off (use_models is false in settings.json)"},
             "private": SETTINGS["private"], "snapshots": get_store("snapshots").count(),
-            "memory": get_linkdb().stats(), "formats": sorted(SUPPORTED)}
+            "memory": get_linkdb().stats(), "formats": sorted(SUPPORTED),
+            "network": network_status(SETTINGS, SHARED)}
 
 
 @app.get("/api/runs")
@@ -188,7 +192,7 @@ async def start_run(req: Request):
     if mode == "demo":
         folder = DEMO_DOCS
         kw = dict(wayback_base="http://localhost:8765", wayback_web="http://localhost:8765",
-                  timeout_read=3.0, retries=0, snapshots=get_store("demo_snapshots"))
+                  timeout_read=3.0, retries=0, snapshots=get_store("demo_snapshots"), check_network=False)
     else:
         folder = Path(body.get("folder") or "").expanduser()
         if not folder.exists() or not folder.is_dir():
@@ -197,7 +201,8 @@ async def start_run(req: Request):
             raise HTTPException(403, "This folder is outside the allowed_roots in settings.json")
         private = bool(body.get("private", SETTINGS["private"]))
         kw = dict(timeout_read=12.0, retries=1, snapshots=get_store("snapshots"), private=private,
-                  internal_domains=tuple(SETTINGS.get("internal_domains", [])))
+                  internal_domains=tuple(SETTINGS.get("internal_domains", [])),
+                  **checker_network_kwargs(SETTINGS, SHARED))
     kw["models"] = get_models()
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     if mode == "demo":
@@ -241,17 +246,19 @@ async def apply(run_id: str, req: Request):
     run = get_run(run_id)
     body = await req.json()
     log = run.apply(body.get("approvals", []), body.get("reviewer") or "reviewer")
-    files = sorted(p.name for p in (run.dir / "fixed").glob("*")) if (run.dir / "fixed").exists() else []
-    return {"changes": log, "files": files}
+    return {"changes": log, "files": fixed_files(run.dir)}
 
 
-@app.get("/api/download/{run_id}/{name}")
+@app.get("/api/download/{run_id}/{name:path}")
 def download(run_id: str, name: str):
+    """A report in the run folder (link_report.xlsx, change_log.csv, ...) by bare name, or a fixed copy by its
+    path below fixed/ as /api/apply and /api/state list it (for example hr/policy.fixed.md)."""
     run = get_run(run_id)
-    safe = Path(name).name
-    for p in (run.dir / safe, run.dir / "fixed" / safe):
-        if p.exists():
-            return FileResponse(p, filename=safe)
+    for base in (run.dir, run.dir / "fixed"):
+        p = (base / name).resolve()
+        if p.is_file() and base.resolve() in p.parents and p.parent != (run.dir / "backup").resolve() \
+                and (run.dir / "backup").resolve() not in p.parents:
+            return FileResponse(p, filename=p.name)
     raise HTTPException(404)
 
 

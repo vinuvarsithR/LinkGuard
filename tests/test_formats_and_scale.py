@@ -190,9 +190,9 @@ def test_cli_scan_and_apply_offline(tmp_path):
     assert st["summary"]["occurrences_to_fix"] == 2
 
     assert cli.main(["--db", str(db), "apply", str(run_dir), "--auto-only"]) == 0
-    fixed = (run_dir / "fixed" / "week1.fixed.md").read_text(encoding="utf-8")
+    fixed = (run_dir / "fixed" / "handouts" / "week1.fixed.md").read_text(encoding="utf-8")
     assert "(../archive/syllabus-2021.pdf)" in fixed     # relative to the document, not the scanned folder
-    assert (run_dir / "fixed" / "week2.fixed.md").exists()
+    assert (run_dir / "fixed" / "handouts" / "week2.fixed.md").exists()
     assert (repo / "handouts" / "week1.md").read_text(encoding="utf-8").count("old/syllabus") == 1  # original kept
 
 

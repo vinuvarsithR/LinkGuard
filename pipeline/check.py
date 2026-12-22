@@ -23,6 +23,7 @@ UA = "LinkRotChecker/1.0 (final-year project; document link audit)"
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 MAX_BYTES = 400_000
+DOC_MAX_BYTES = 25_000_000     # linked PDFs and Office files are read whole (up to this size) so their text is real
 
 # label -> (plain-English name, group)  group: ok / broken / wrong / unknown
 LABELS = {
@@ -43,7 +44,14 @@ LABELS = {
     "OFF_TOPIC": ("Domain changed, off-topic", "wrong"),
     "SOFT_404": ("Fake page ('not found' shown as OK)", "wrong"),
     "NOT_CHECKED": ("Not checkable (mailto etc.)", "unknown"),
+    "OFFLINE": ("Not checked: no internet at the time", "unknown"),
 }
+
+# Addresses that answer whenever the internet works. Used only to tell "this site is dead" apart from
+# "our own connection is down"; no document link is ever sent to them.
+CONNECTIVITY_PROBES = ("https://www.google.com/generate_204", "https://www.cloudflare.com/cdn-cgi/trace",
+                       "https://www.msftconnecttest.com/connecttest.txt")
+NETWORK_LABELS = {"DNS_FAILURE", "CONNECTION_FAILURE", "TIMEOUT"}
 
 NOT_FOUND_WORDS = re.compile(
     r"(page not found|404 not found|error 404|\b404\b.*not found|page (?:you requested )?(?:could not|cannot|can't) be found|"
@@ -67,6 +75,10 @@ class Fetch:
     content_type: str = ""
     elapsed: float = 0.0
     last_modified: str = ""
+    kind: str = ""          # html / pdf / docx / text / binary
+    html: str = ""          # raw HTML (kept only to decide whether a page needs JavaScript)
+    rendered: bool = False  # text came from a real browser
+    js_shell: bool = False  # page needs JavaScript to show anything, and no browser was available
 
 
 @dataclass
@@ -91,6 +103,45 @@ class CheckResult:
 
 
 # ---------------------------------------------------------------- text utils
+
+def kind_of(ctype: str, url: str, head: bytes) -> str:
+    """html / pdf / docx / text / binary, from the content type, the first bytes and the address."""
+    c = (ctype or "").lower()
+    path = (urlsplit(url).path or "").lower() if url else ""
+    if head.startswith(b"%PDF") or "application/pdf" in c:
+        return "pdf"
+    if "wordprocessingml" in c or (head.startswith(b"PK") and path.endswith(".docx")):
+        return "docx"
+    if "html" in c or "xml" in c:
+        return "html"
+    if c.startswith("text/") or "json" in c or "javascript" in c:
+        return "text"
+    if c.startswith(("image/", "audio/", "video/", "font/")) or "zip" in c or "octet-stream" in c:
+        return "binary"
+    return "html" if head.lstrip()[:1] == b"<" else "text"
+
+
+def document_title_text(buf: bytes, kind: str) -> tuple[str, str]:
+    """Title and text of a linked PDF or Word file, so it can be compared like a web page."""
+    try:
+        if kind == "pdf":
+            import pymupdf
+            with pymupdf.open(stream=buf, filetype="pdf") as doc:
+                text = " ".join(doc[i].get_text() for i in range(min(len(doc), 30)))
+                title = (doc.metadata or {}).get("title") or ""
+        else:
+            import io
+            import docx
+            d = docx.Document(io.BytesIO(buf))
+            text = " ".join(p.text for p in d.paragraphs)
+            title = d.core_properties.title or ""
+        text = re.sub(r"\s+", " ", text).strip()
+        if not title.strip():
+            title = text[:120]
+        return title.strip(), text[:20000]
+    except Exception:
+        return "", ""
+
 
 def html_title_text(body: str, ctype: str) -> tuple[str, str]:
     if "html" not in ctype and not body.lstrip().startswith("<"):
@@ -198,6 +249,10 @@ class _LRU:
             self.d.move_to_end(k)
             return self.d[k]
 
+    def pop(self, k, default=None):
+        with self.lock:
+            return self.d.pop(k, default)
+
     def __setitem__(self, k, v):
         with self.lock:
             self.d[k] = v
@@ -208,7 +263,13 @@ class _LRU:
 class Checker:
     def __init__(self, timeout_read=10.0, retries=1, wayback_base="https://archive.org",
                  wayback_web="https://web.archive.org", per_host=2, use_wayback=True,
-                 snapshots=None, private=False, internal_domains=(), models=None):
+                 snapshots=None, private=False, internal_domains=(), models=None,
+                 check_network=True, connectivity_probes=None, offline_wait=60.0, guard=None, renderer=None):
+        """check_network: before calling a site dead because it cannot be reached, make sure our own
+        connection works (connectivity_probes, or any other site answering a moment ago). If it does not,
+        wait up to offline_wait seconds for it to come back, then give up with label OFFLINE (never cached).
+        guard: pipeline.netguard.AddressGuard that refuses private/internal addresses (shared servers).
+        renderer: pipeline.render.Renderer for pages that only show content after running JavaScript."""
         self.timeout = httpx.Timeout(connect=5.0, read=timeout_read, write=5.0, pool=30.0)
         self.retries = retries
         self.wayback_base = wayback_base.rstrip("/")
@@ -225,8 +286,70 @@ class Checker:
         self._cache = _LRU(4000)
         self._wb_cache: dict[str, dict] = {}
         self._dead_hosts: dict[str, str] = {}   # host -> error, so a dead site is only waited on once
+        self.check_network = check_network
+        if connectivity_probes is None:
+            connectivity_probes = () if private else CONNECTIVITY_PROBES
+        self.connectivity_probes = tuple(connectivity_probes)
+        self.offline_wait = offline_wait
+        self._net_lock = threading.Lock()
+        self._net_state: tuple[bool, float] | None = None   # (ok, when checked)
+        self._last_answer = 0.0                              # last time any server answered us
+        self.offline_seen = 0
+        self.guard = guard
+        self.renderer = renderer
+        hooks = {"request": [guard.check_request]} if guard is not None else {}
         self.client = httpx.Client(headers={"User-Agent": UA, "Accept": "*/*"},
-                                   timeout=self.timeout, follow_redirects=False, verify=True)
+                                   timeout=self.timeout, follow_redirects=False, verify=True,
+                                   event_hooks=hooks, transport=guard.transport() if guard is not None else None)
+
+    # ------------------------------------------------------------ is OUR connection working?
+
+    def network_ok(self) -> bool:
+        """True when this machine can reach the internet (or the intranet, in private mode) right now."""
+        if not self.check_network:
+            return True
+        if time.time() - self._last_answer < 10:
+            return True
+        with self._net_lock:
+            if self._net_state is not None:
+                ok, when = self._net_state
+                if time.time() - when < (30 if ok else 3):
+                    return ok
+            if not self.connectivity_probes:
+                # nothing we may call: only "some server answered in the last minute" can prove it is up
+                ok = time.time() - self._last_answer < 60 or self._last_answer == 0.0
+            else:
+                ok = False
+                for u in self.connectivity_probes:
+                    try:
+                        httpx.get(u, timeout=4.0, follow_redirects=False)
+                        ok = True
+                        break
+                    except Exception:
+                        continue
+            self._net_state = (ok, time.time())
+            return ok
+
+    def wait_for_network(self) -> bool:
+        """Wait (up to offline_wait seconds) for the connection to come back."""
+        deadline = time.time() + self.offline_wait
+        while time.time() < deadline:
+            time.sleep(min(5.0, max(0.0, deadline - time.time())))
+            with self._net_lock:
+                self._net_state = None
+            if self.network_ok():
+                return True
+        return False
+
+    def forget(self, url: str):
+        """Drop what we remember about a URL and its host (used when the network came back)."""
+        try:
+            sp = urlsplit(url)
+            self._dead_hosts.pop(f"{sp.scheme}://{sp.netloc}".lower(), None)
+        except ValueError:
+            pass
+        for ua in (None, BROWSER_UA):
+            self._cache.pop((url, ua))
 
     def _sem(self, host):
         with self._lock:
@@ -267,7 +390,21 @@ class Checker:
             break
         f.elapsed = round(time.time() - t0, 2)
         dns = any(x in f.error for x in ("Name or service", "getaddrinfo", "nodename", "11001", "No address", "Temporary failure"))
-        if f.error and ("ConnectTimeout" in f.error or ("ConnectError" in f.error and dns)):
+        if f.status:
+            self._last_answer = time.time()
+        if f.kind == "html" and f.html:
+            from .render import needs_js
+            if needs_js(f.kind, f.status, f.html, f.text):
+                rr = self.renderer.render(f.final_url or url) if self.renderer is not None else None
+                if rr is not None and rr.ok and rr.text:
+                    f.title, f.text, f.rendered = rr.title or f.title, rr.text, True
+                    if rr.final_url and rr.final_url != f.final_url:   # the page moved itself with JavaScript
+                        f.chain.append([rr.status or 200, rr.final_url])
+                        f.final_url = rr.final_url
+                else:
+                    f.js_shell = True
+            f.html = ""
+        if f.error and ("ConnectTimeout" in f.error or ("ConnectError" in f.error and dns)) and self.network_ok():
             self._dead_hosts[host] = f.error
         self._cache[ck] = f
         return f
@@ -290,13 +427,30 @@ class Checker:
                     f.final_url = str(r.url)
                     f.content_type = r.headers.get("content-type", "")
                     f.last_modified = r.headers.get("last-modified", "")
-                    buf = b""
+                    chunks, size, limit, kind = [], 0, MAX_BYTES, None
                     for chunk in r.iter_bytes():
-                        buf += chunk
-                        if len(buf) > MAX_BYTES:
+                        if kind is None:
+                            kind = kind_of(f.content_type, str(r.url), chunk[:8])
+                            if kind in ("pdf", "docx"):
+                                limit = DOC_MAX_BYTES
+                            elif kind == "binary":
+                                break       # images, archives...: the status is all we need
+                        chunks.append(chunk)
+                        size += len(chunk)
+                        if size > limit:
                             break
-                    body = buf.decode(r.encoding or "utf-8", errors="replace")
-                    f.title, f.text = html_title_text(body, f.content_type)
+                    buf = b"".join(chunks)
+                    kind = kind or kind_of(f.content_type, str(r.url), buf[:8])
+                    f.kind = kind
+                    if kind in ("pdf", "docx"):
+                        f.title, f.text = document_title_text(buf, kind)
+                    elif kind == "binary":
+                        f.title, f.text = "", ""
+                    else:
+                        body = buf.decode(r.encoding or "utf-8", errors="replace")
+                        f.title, f.text = html_title_text(body, "html" if kind == "html" else f.content_type)
+                        if kind == "html":
+                            f.html = body if len(body) < 200_000 else body[:200_000]
                     return f
         f.error = "TooManyRedirects"
         f.final_url = cur
@@ -394,10 +548,21 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
         return res("INVALID_URL", "address cannot be parsed or has no host", "high")
 
     f = ck.fetch(url)
+    if f.error and _network_error(f.error) and not ck.network_ok():
+        # our own connection is down: a dead-looking site proves nothing. Wait for it, then try once more.
+        ck.offline_seen += 1
+        if not ck.wait_for_network():
+            return res("OFFLINE", "this computer had no working internet connection, so the link was not judged",
+                       "n/a", f)
+        ck.forget(url)
+        f = ck.fetch(url)
     err = f.error
     if err:
         if err.startswith("BlockedHost"):
             return res("BLOCKED", "cloud metadata address: never fetched (security rule)", "high", f)
+        if err.startswith("BlockedAddress"):
+            return res("BLOCKED", "private or internal address: not fetched on a shared server (security rule)",
+                       "high", f)
         if "ConnectError" in err and ("Name or service" in err or "getaddrinfo" in err or "nodename" in err
                                       or "No address" in err or "11001" in err or "Temporary failure" in err):
             return res("DNS_FAILURE", "domain name does not resolve", "high", f)
@@ -426,6 +591,10 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
         return res("SERVER_ERROR", f"server error {f.status}", "medium", f)
     if not (200 <= f.status < 300):
         return res("HARD_BROKEN", f"unexpected status {f.status}", "medium", f)
+
+    if f.js_shell:
+        return res("BLOCKED", "page is drawn by JavaScript and no browser was available to read it "
+                   "(install Playwright and set render_js)", "unknown", f)
 
     redirected = len(f.chain) > 1
     orig_path, final_path = path_of(url), path_of(f.final_url)
@@ -489,6 +658,12 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if not light:
         ck.remember(url, f)
     return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
+
+
+def _network_error(err: str) -> bool:
+    return any(x in err for x in ("ConnectError", "ConnectTimeout", "ReadTimeout", "Timeout", "Name or service",
+                                  "getaddrinfo", "nodename", "11001", "No address", "Temporary failure",
+                                  "NetworkError", "RemoteProtocolError"))
 
 
 def _slim(a: dict) -> dict:

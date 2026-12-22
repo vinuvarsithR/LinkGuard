@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS remedies (
 """
 
 # results that may change minute to minute: always fetch again
-VOLATILE = {"TIMEOUT", "CONNECTION_FAILURE", "SERVER_ERROR", "BLOCKED", "NOT_CHECKED"}
+# Results that say more about the moment than about the link: never reused, always checked again next scan.
+# DNS_FAILURE is here because a dropped connection or a flaky resolver looks exactly like a dead domain.
+VOLATILE = {"TIMEOUT", "CONNECTION_FAILURE", "DNS_FAILURE", "SERVER_ERROR", "BLOCKED", "NOT_CHECKED", "OFFLINE"}
 
 
 class LinkDB:
@@ -117,7 +119,8 @@ class LinkDB:
         with self._lock:
             self._db.executemany(
                 "INSERT OR REPLACE INTO history(key, run_id, checked_at, label, grp) VALUES (?,?,?,?,?)",
-                [(k, run_id, now, r.get("label", ""), r.get("group", "")) for k, r in results.items()])
+                [(k, run_id, now, r.get("label", ""), r.get("group", "")) for k, r in results.items()
+                 if r.get("label") != "OFFLINE"])   # "we had no internet" says nothing about the link
             self._db.commit()
 
     def broken_since(self, key: str) -> float | None:

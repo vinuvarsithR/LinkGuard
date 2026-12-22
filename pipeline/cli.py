@@ -49,6 +49,12 @@ def cmd_scan(a) -> int:
               private=a.private or s.get("private", False),
               internal_domains=tuple(s.get("internal_domains", [])) + tuple(a.internal_domain or ()),
               models=models)
+    from .netconfig import checker_network_kwargs
+    if a.block_private:
+        s["block_private_addresses"] = True
+    if a.no_render_js:
+        s["render_js"] = False
+    kw.update(checker_network_kwargs(s, shared=False))
     linkdb = None if a.no_cache else LinkDB(a.db, max_age_hours=a.max_age_hours)
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run = Run(run_id, folder, Path(a.out), kw, workers=a.workers, linkdb=linkdb,
@@ -145,6 +151,9 @@ def main(argv=None) -> int:
     sc.add_argument("--out", default=str(ROOT / "workspace" / "runs"))
     sc.add_argument("--private", action="store_true", help="never call any outside service")
     sc.add_argument("--internal-domain", action="append", help="treat this domain as internal (repeatable)")
+    sc.add_argument("--block-private", action="store_true",
+                    help="never fetch private/internal addresses (use on a shared server)")
+    sc.add_argument("--no-render-js", action="store_true", help="do not open JavaScript-only pages in a browser")
     sc.add_argument("--models", default=str(ROOT / "models"))
     sc.add_argument("--no-models", action="store_true")
     sc.add_argument("--no-cache", action="store_true", help="re-read every file and re-check every link")

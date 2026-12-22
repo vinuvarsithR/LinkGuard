@@ -128,6 +128,12 @@ class Run:
                     self.emit("checked", r)
                 elif n % 200 == 0:
                     self.emit("progress", {"stage": "detect", "done": n, "total": len(uniq)})
+        if self.checker.offline_seen:
+            off = sum(1 for r in st["results"].values() if r["label"] == "OFFLINE")
+            self.emit("network", {"offline_links": off,
+                                  "message": f"The internet connection dropped during the scan. {off} links could "
+                                             "not be checked and were NOT marked broken; scan again to check them."
+                                  if off else "The internet connection dropped briefly; LinkGuard waited for it."})
         groups = {}
         for r in st["results"].values():
             groups[r["group"]] = groups.get(r["group"], 0) + 1
@@ -209,6 +215,7 @@ class Run:
                          "unique": len(uniq), "groups": groups, "buckets": buckets,
                          "seconds": round(time.time() - t0, 1), "search_pages": len(index) if index else 0,
                          "reused_checks": reused, "newly_broken": newly_broken,
+                         "offline": sum(1 for r in st["results"].values() if r["label"] == "OFFLINE"),
                          "occurrences_to_fix": sum(st["counts"].get(k, 0) for k in st["remedies"]),
                          **st["setup"]}
         write_report(self.dir, st)
@@ -240,7 +247,7 @@ class Run:
                     "evidence": f"title {cand.get('title_sim', '')} / text {cand.get('text_sim', '')}; "
                                 + "; ".join(cand.get("reasons", [])),
                 })
-        log = apply_changes(self.dir, items)
+        log = apply_changes(self.dir, items, root=self.folder)
         st["changes"].extend(log)
         for row in log:
             self.emit("change", row)
