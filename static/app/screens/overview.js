@@ -22,7 +22,7 @@ export function Overview() {
   if (!data) return html`<${Top} at="overview"/>`;
   if (!data.scans && !busy) return html`<${NewScan} first/>`;
 
-  const libs = data.libraries, last = libs.map(l => l.latest), one = libs.length === 1 && last[0];
+  const libs = [...data.libraries].sort((a, b) => b.latest.open - a.latest.open || b.latest.hand - a.latest.hand), last = libs.map(l => l.latest), one = libs.length === 1 && last[0];
   const all = Object.fromEntries(['open', 'hand', 'fixed', 'problems', 'unique', 'documents', 'safe', 'look', 'nothing', 'moved'].map(k => [k, sum(last, d => d[k])])), { open, unique: links } = all;
   const counts = last.map(states).reduce((a, c) => { for (const k of KINDS) a[k] = (a[k] || 0) + c[k]; return a; }, {});
   const fresh = sum(last, d => d.since && d.since.open), broken = libs.filter(l => l.latest.open);
@@ -44,7 +44,7 @@ export function Overview() {
       ${libs.length > 1 ? html`<section class="block" id="folders"><h2>Folders</h2><ul class="rows libs">${libs.map(l => html`<${Library} key=${l.id} l=${l} plan=${(plans.data || []).find(p => p.last && p.last.run_id === l.latest.id)}/>`)}</ul></section>`
         : one ? html`<section class="block"><div class="block-head"><h2>Every scan, one line</h2>${libs[0].runs > TREND ? html`<a class="quiet" href="#/scans">All ${num(libs[0].runs)} scans</a>` : null}</div><${Trend} lib=${libs[0]}/></section>` : null}
       ${data.documents.length ? html`<section class="block"><h2>Documents to look at first</h2><div style="height:16px"></div><${DocRows} rows=${data.documents.slice(0, 5).map(d => one ? { ...d, library: '' } : d)}/></section>` : null}
-      ${data.fixes.length ? html`<section class="block"><div class="block-head"><h2>Fixes made</h2><span class="soft">${many(data.fixes_total, 'link')} so far</span></div><${Backers} backed=${data.backed} total=${data.fixes_total}/><${Ledger} rows=${data.fixes.slice(0, 8)} models=${last[0] && last[0].models} library=${!one}/></section>` : null}
+      ${data.fixes.length ? html`<section class="block"><div class="block-head"><h2>Fixes made</h2><span class="soft">${many(data.fixes_total, 'link')} so far</span></div><${Backers} backed=${data.backed} total=${data.fixes_total}/><${Ledger} rows=${data.fixes.slice(0, 8)} models=${last.length && last.reduce((a, d) => d.at > a.at ? d : a).models} library=${!one}/></section>` : null}
       ${plans.data && plans.data.length ? html`<section class="block"><h2>Next scans</h2><ul class="rows">${plans.data.filter(p => p.enabled && p.next_run_at).sort((a, b) => a.next_run_at < b.next_run_at ? -1 : 1).slice(0, 4).map(p => html`<li class="plan"><a href=${'#/schedules/' + p.id}><b>${p.name}</b><span class="soft">${cap(when(p.next_run_at))}</span></a></li>`)}</ul></section>` : null}
     </div>`;
 }

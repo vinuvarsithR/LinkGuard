@@ -73,7 +73,9 @@ def backing(cand: dict, models: dict | None) -> list[dict]:
     bucket, prob, rank = cand.get("bucket"), cand.get("model_prob"), cand.get("search_rank")
     out = []
 
-    if cand.get("unverified"):
+    if cand.get("source") == "library":
+        rules = ("unsure", (cand.get("reasons") or ["A document with the same name is at another place"])[0])
+    elif cand.get("unverified"):
         rules = ("unsure", "A strong lead, but there was nothing to compare the page with")
     elif cand.get("veto"):
         rules = ("no", cand["veto"])
@@ -271,7 +273,8 @@ class View:
         when = re.search(r"(our own saved copy|the archived copy) from (\d{2} \w{3} \d{4})",
                          " ".join(x for c in cands for x in c.get("reasons") or []))
         if arch.get("title") or saved or when:
-            original = {"title": arch.get("title") or (saved or {}).get("title", ""),
+            compared = next((c["original"] for c in cands if c.get("original")), "")
+            original = {"title": arch.get("title") or (saved or {}).get("title") or compared,
                         "url": (saved or {}).get("url", "") or arch.get("url", ""),
                         "date": dt.datetime.strptime(when.group(2), "%d %b %Y").date().isoformat() if when else "",
                         "own": bool(when and when.group(1).startswith("our own"))}
@@ -387,6 +390,8 @@ def make_digest(run_id: str, state: dict, source: dict, at: str) -> dict:
         # every problem is in exactly one of these: fixed, byhand (approved, but LinkGuard could not put it in anywhere),
         # safe (a certain fix is ready), look (a suggestion to check), nothing (no replacement found)
         "byhand": byhand, "open": len(todo),
+        # documents with a link that waits for a decision
+        "touched": sum(1 for r in docs if r["open"]),
         # single places left to a person, also for links that were fixed elsewhere
         "hand": len(view.byhand),
         "safe": sum(1 for r in todo if r["decision"] == "AUTO"),

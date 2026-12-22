@@ -119,6 +119,7 @@ def test_fixed_open_and_by_hand_add_up(disk):
     assert (d["problems"], d["fixed"], d["byhand"], d["open"]) == (5, 1, 1, 3)
     assert d["fixed_groups"] == {"broken": 1, "wrong": 0} and d["hand"] == 1
     assert {r["doc"]: (r["open"], r["hand"], r["fixed"]) for r in d["worst"]} == {"a.docx": (3, 0, 1), "b.pdf": (0, 1, 0)}
+    assert (d["documents"], d["touched"]) == (2, 1)            # one document still waits for a decision
 
 
 def test_a_link_in_many_places_is_one_fix(disk):
@@ -159,6 +160,15 @@ def test_who_stands_behind_an_offer():
     assert says(offer("u", unverified=True), OFF)["rules"] == "unsure"
     assert says(offer("u", "MANUAL", veto="It is another product"), ON)["rules"] == "no"
     assert says(offer("u", source="wayback"), ON) == {"rules": "yes", "match": "unused", "search": "unused"}
+    moved = offer("u", source="library", unverified=True, reasons=["A document with this name is now at HR/b.docx"])
+    assert backing(moved, OFF)[0] == {"who": "rules", "verdict": "unsure", "text": moved["reasons"][0]}
+
+
+def test_the_reviewer_sees_what_the_original_was_called(disk):
+    seen = offer("http://x/new", original="Leave policy 2024", reasons=["Compared with our own saved copy from 01 Dec 2026"])
+    view = View(scan(disk.docs, {"http://x/gone": ("broken", DOC, [seen]), "http://x/lost": ("broken", DOC, [offer("http://x/n")])}))
+    assert view.link("http://x/gone")["original"] == {"title": "Leave policy 2024", "url": "", "date": "2026-12-01", "own": True}
+    assert view.link("http://x/lost")["original"] == {}           # there was no saved copy to compare with
 
 
 def test_the_home_page_counts_who_agreed_with_the_fixes(disk):
