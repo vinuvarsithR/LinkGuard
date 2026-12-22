@@ -22,7 +22,8 @@ SECOND_LOOK = {"TIMEOUT", "CONNECTION_FAILURE", "DNS_FAILURE", "SERVER_ERROR", "
 class Run:
     def __init__(self, run_id: str, folder: Path, out_root: Path, checker_kwargs: dict, workers: int = 8,
                  linkdb=None, extract_workers: int = 1, animate: bool = False, verbose_limit: int = 3000,
-                 info: dict | None = None, prepare=None, describe=None, second_look: float = 0.0):
+                 info: dict | None = None, prepare=None, describe=None, second_look: float = 0.0,
+                 check_age: float | None = None, remedy_age: float | None = None):
         """linkdb: pipeline.linkdb.LinkDB to reuse work between scans (or None).
         extract_workers: processes used to read files. animate: slow the link list down for the demo UI.
         verbose_limit: above this many links, per-link events are replaced by progress events
@@ -30,7 +31,10 @@ class Run:
         info: facts to keep with the results, such as {"source": ..., "started_by": ...}.
         prepare: called with this run before the first file is read (fetches a connected library into `folder`).
         describe: document -> extra fields for the report (its web address and path in that library).
-        second_look: seconds to wait before checking links that did not answer once more (scheduled scans)."""
+        second_look: seconds to wait before checking links that did not answer once more (scheduled scans).
+        check_age: reuse answers from other scans only up to this many seconds old (None: linkdb's own limit, a day.
+        That is wrong for a daily scan, which would find yesterday's answers just young enough and check nothing).
+        remedy_age: the same for replacements found earlier; given, they are also reused after a new check."""
         self.id = run_id
         self.linkdb = linkdb
         self.extract_workers = extract_workers
@@ -45,6 +49,7 @@ class Run:
         self.cond = threading.Condition()
         self.done = False
         self.prepare, self.describe, self.second_look = prepare, describe, second_look
+        self.check_age, self.remedy_age = check_age, remedy_age
         self.originals_in = None    # set for a connected library: puts fixes back there instead of on this disk
         self.writing = threading.RLock()     # two reviewers approving at the same moment: one after the other
         self.state = {"id": run_id, "folder": str(folder), "documents": [], "occurrences": [],
@@ -131,7 +136,7 @@ class Run:
         def check_one(o):
             # local links depend on the document's folder, so only web results are shared between scans
             if self.linkdb is not None and o["link_type"] == "web":
-                hit = self.linkdb.get_check(o["key"])
+                hit = self.linkdb.get_check(o["key"], self.check_age)
                 if hit is not None:
                     return hit
             doc_dir = str(Path(o["doc_path"]).parent)
@@ -211,8 +216,8 @@ class Run:
 
         def fix_one(r):
             web = uniq.get(r["key"], {}).get("link_type") == "web"
-            if self.linkdb is not None and web and "cached_at" in r:
-                hit = self.linkdb.get_remedy(r["key"], r["label"])
+            if self.linkdb is not None and web and ("cached_at" in r or self.remedy_age is not None):
+                hit = self.linkdb.get_remedy(r["key"], r["label"], self.remedy_age)
                 if hit is not None:
                     return r["key"], hit
             key, cands = _fix(r)

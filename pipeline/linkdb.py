@@ -78,12 +78,14 @@ class LinkDB:
             self._db.commit()
 
     # ------------------------------------------------------------ checks
-    def get_check(self, key: str) -> dict | None:
-        if self.max_age <= 0:
+    def get_check(self, key: str, max_age: float | None = None) -> dict | None:
+        """The last answer for this URL, unless it is older than max_age seconds (default: the setting)."""
+        max_age = self.max_age if max_age is None else max_age
+        if max_age <= 0:
             return None
         with self._lock:
             row = self._db.execute("SELECT checked_at, label, data FROM checks WHERE key=?", (key,)).fetchone()
-        if not row or row[1] in VOLATILE or time.time() - row[0] > self.max_age:
+        if not row or row[1] in VOLATILE or time.time() - row[0] > max_age:
             return None
         d = json.loads(row[2])
         d["cached_at"] = row[0]
@@ -97,13 +99,14 @@ class LinkDB:
             self._db.commit()
 
     # ------------------------------------------------------------ remedies
-    def get_remedy(self, key: str, label: str) -> list | None:
+    def get_remedy(self, key: str, label: str, max_age: float | None = None) -> list | None:
         """Candidates found for this link in an earlier scan, if the link is still broken the same way."""
-        if self.max_age <= 0:
+        max_age = self.max_age if max_age is None else max_age
+        if max_age <= 0:
             return None
         with self._lock:
             row = self._db.execute("SELECT label, found_at, data FROM remedies WHERE key=?", (key,)).fetchone()
-        if not row or row[0] != label or time.time() - row[1] > self.max_age:
+        if not row or row[0] != label or time.time() - row[1] > max_age:
             return None
         return json.loads(row[2])
 

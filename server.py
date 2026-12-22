@@ -89,23 +89,32 @@ def get_store(name: str) -> SnapshotStore:
     return _stores[name]
 
 app = FastAPI(title="LinkGuard", docs_url=None, redoc_url=None, openapi_url=None)
-runs: dict[str, Run] = {}
+runs: dict[str, Run] = {}      # scans in memory, the last used one at the end
+KEEP_OPEN = 30                 # finished scans kept in memory; others are read from disk when somebody opens them
 _runs_lock = threading.Lock()
-team = Team(WORK, SETTINGS, SHARED)
-team.install(app)      # logins, roles and the team routes; on one person's laptop it lets everything through
+team = Team(WORK, SETTINGS, SHARED)      # logins, schedules, email... (team/); installed at the end of this file
 
 
 def get_run(run_id: str) -> Run:
     """A scan from this session, or one saved on disk by an earlier session / the command line."""
     with _runs_lock:       # one Run object per scan, also when two people open an old one at the same moment
-        run = runs.get(run_id)
+        run = runs.pop(run_id, None)
         if run is None:
             d = RUNS / Path(run_id).name
             if (d / "results.json").exists():
-                run = runs[run_id] = Run.load(d)
-    if run is None:
-        raise HTTPException(404, "run not found")
+                run = Run.load(d)
+        if run is None:
+            raise HTTPException(404, "run not found")
+        keep_run(run)
     return run
+
+
+def keep_run(run: Run):
+    """Put a scan at the end of `runs` and forget the longest unused ones, so that a server that scans every hour
+    does not fill its memory. Call with _runs_lock held."""
+    runs[run.id] = run
+    for old in [r for r in runs.values() if r.done][:-KEEP_OPEN]:
+        del runs[old.id]
 
 
 def folder_allowed(folder: Path) -> bool:
@@ -135,6 +144,7 @@ def startup():
         seed(["http://localhost:8765/"], get_store("demo_snapshots"), max_pages=50, delay=0, quiet=True)
     except Exception as e:
         print("demo seeding skipped:", e)
+    team.scheduler.start()
 
 
 @app.get("/api/setup")
@@ -201,9 +211,19 @@ def launch_scan(mode: str, folder: Path, private: bool, started_by: dict, source
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     run = Run(run_id, folder, RUNS, kw, info={"source": source or {"type": "folder", "name": str(folder)},
                                               "started_by": started_by}, **run_kw)
-    runs[run_id] = run
+    with _runs_lock:
+        keep_run(run)
     run.start()
     return run
+
+
+def launch_scheduled(s: dict) -> Run:
+    """Start the scan of a schedule (team/schedules.py). It checks every link itself instead of believing yesterday's
+    answers, looks twice before it reports a site as down, but does not search again for replacements it found lately."""
+    folder = Path(s["source"]["folder"])
+    check_folder(folder)
+    return launch_scan("live", folder, s["private"], {"name": s["name"], "kind": "schedule", "schedule_id": s["id"]},
+                       second_look=600, check_age=1800, remedy_age=7 * 86400)
 
 
 def check_folder(folder: Path, who: Identity | None = None):
@@ -353,6 +373,7 @@ def download(run_id: str, name: str):
     raise HTTPException(404)
 
 
+team.install(app, check_folder, launch_scheduled)      # on one person's laptop it lets everything through
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")
 
 

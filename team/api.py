@@ -1,7 +1,9 @@
 """The HTTP routes of the team features, and the object that ties them together."""
 from __future__ import annotations
 
+import os
 import threading
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Body, FastAPI, Request, Response
@@ -9,8 +11,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .access import COOKIE, Gate, Identity
-from .accounts import SESSION_DAYS, Accounts, new_setup_code
-from .common import Problem, as_bool, iso
+from .accounts import LINK_HOURS, SESSION_DAYS, Accounts, new_setup_code
+from .common import Problem, as_bool, clean_email, iso
+from .mail import Mail, clean_public_url, link_message, test_message
+from .scheduler import Scheduler
+from .schedules import Schedules, clean_timing, in_words, next_run
 from .store import Store
 from .vault import Vault
 
@@ -24,6 +29,8 @@ class Team:
         self._lock = threading.RLock()
         self._code = ""
         self.gate = Gate(self)
+        self.mail = Mail(self)
+        self.check_folder = lambda folder, who=None: None      # set by install
 
     # opened on first use, so that importing server.py creates no files
     @property
@@ -31,14 +38,21 @@ class Team:
         with self._lock:
             if self._store is None:
                 self._store = Store(self.work / "team.db")
-                self.vault = Vault(self.work)
-                self._accounts = Accounts(self._store, float(self.settings.get("session_hours") or 12))
+                self._vault = Vault(self.work)
             return self._store
 
     @property
-    def accounts(self) -> Accounts:
+    def vault(self) -> Vault:
         self.db
-        return self._accounts
+        return self._vault
+
+    @property
+    def accounts(self) -> Accounts:
+        return Accounts(self.db, float(self.settings.get("session_hours") or 12))
+
+    @property
+    def schedules(self) -> Schedules:
+        return Schedules(self.db)
 
     def setup_code(self) -> str:
         """The code that lets someone create the first admin on a server that has no accounts yet."""
@@ -48,8 +62,11 @@ class Team:
             return self._code
 
     def public_url(self) -> str:
-        """Address people use to open LinkGuard, for links in emails."""
-        return str(self.settings.get("public_url") or "").rstrip("/")
+        """Address people use to open LinkGuard, for links in emails: from the email form, else from settings.json."""
+        return self.db.get_setting("public_url") or str(self.settings.get("public_url") or "").rstrip("/")
+
+    def set_public_url(self, value):
+        self.db.set_setting("public_url", clean_public_url(value))
 
     def welcome(self, port: int, https: bool = False) -> str:
         """What the console says when the server starts."""
@@ -64,11 +81,23 @@ class Team:
                       "settings.json,", "or put LinkGuard behind an https proxy and set public_url."]
         return "\n".join(lines)
 
-    def install(self, app: FastAPI):
+    def install(self, app: FastAPI, check_folder, launch):
+        """check_folder(path, who) raises when that person may not scan that folder; launch(schedule) starts a scan."""
+        self.check_folder = check_folder
+        self.scheduler = Scheduler(self, launch)
         app.middleware("http")(self.gate)
         app.add_exception_handler(Problem, _problem)
         app.add_exception_handler(RequestValidationError, _not_understood)
-        app.include_router(account_routes(self))
+        for routes in (account_routes, email_routes, schedule_routes):
+            app.include_router(routes(self))
+
+    def send_link(self, u: dict, token: str, invited_by: str = ""):
+        """Email someone their invite or new-password link. The address in it is the one an admin entered, never the
+        one in the request: that could be forged, and would send the token to somebody else."""
+        purpose = "reset" if u["password"] else "invite"
+        hours = LINK_HOURS[purpose]
+        self.mail.send([u["email"]], *link_message(purpose, u["name"], f"{self.public_url()}/?invite={token}",
+                                                   f"{hours // 24} days" if hours > 48 else f"{hours} hours", invited_by))
 
 
 def _problem(request: Request, e: Problem) -> JSONResponse:
@@ -99,7 +128,7 @@ def account_routes(team: Team) -> APIRouter:
                 "setup_needed": login and not team.accounts.any(),
                 "user": {"id": who.user_id, "name": who.name, "email": who.email, "role": who.role} if who else None,
                 "can": (who or Identity("", "")).can(),
-                "email_ready": False}
+                "email_ready": team.mail.can_link()}
 
     def signed_in(request: Request, response: Response, u: dict) -> dict:
         """Start a session for this person: set the cookie and answer like /api/session."""
@@ -157,6 +186,27 @@ def account_routes(team: Team) -> APIRouter:
                     "Joined LinkGuard" if u["purpose"] == "invite" else "Chose a new password")
         return signed_in(request, response, u)
 
+    @r.post("/forgot-password")
+    def forgot_password(request: Request, body: dict = Body(...)):
+        if not team.mail.can_link():
+            raise Problem("LinkGuard can't send email here. Ask an admin for a link to choose a new password.", status=409)
+        email, ip = clean_email(body.get("email")), client_ip(request)
+        team.accounts.check_rate("forgot", email, ip)
+        team.accounts.note_attempt("forgot", email, ip)
+        # in the background: neither the answer nor how long it takes tells whether this person has an account
+        threading.Thread(target=send_reset, args=(email,), daemon=True).start()
+        return {"ok": True}
+
+    def send_reset(email: str):
+        u = team.accounts.by_email(email)
+        if not u or u["disabled"]:
+            return
+        try:
+            team.send_link(u, team.accounts.new_link(u["id"])[0])
+            team.db.log(_who(u), "user.forgot", "Asked for a new password by email")
+        except Problem as e:
+            team.db.log("LinkGuard", "email.failed", f"Could not email {u['name']} a link for a new password: {e.detail}")
+
     @r.patch("/me")
     def rename_me(request: Request, body: dict = Body(...)):
         me = _account_id(request)
@@ -172,8 +222,16 @@ def account_routes(team: Team) -> APIRouter:
 
     # ------------------------------------------------------------ people (admin)
     def link_answer(request: Request, u: dict, token: str, until: float) -> dict:
+        """The link goes out by email when that works, and is in the answer either way."""
+        emailed, error = False, ""
+        if team.mail.can_link():
+            try:
+                team.send_link(u, token, invited_by=request.state.who.name)
+                emailed = True
+            except Problem as e:
+                error = e.detail
         return {"user": team.accounts.public(u, request.state.who.user_id), "link": f"/?invite={token}",
-                "emailed": False, "expires_at": iso(until)}
+                "emailed": emailed, "email_error": error, "expires_at": iso(until)}
 
     @r.get("/users")
     def users(request: Request):
@@ -217,6 +275,101 @@ def account_routes(team: Team) -> APIRouter:
     @r.get("/activity")
     def activity(limit: int = 50, before: int = 0):
         return [dict(a, at=iso(a["at"])) for a in team.db.activity(limit, before)]
+
+    return r
+
+
+# ---------------------------------------------------------------- email settings (admin)
+
+def email_routes(team: Team) -> APIRouter:
+    r = APIRouter(prefix="/api/email")
+
+    @r.get("")
+    def show():
+        return team.mail.public()
+
+    @r.put("")
+    def save(request: Request, body: dict = Body(...)):
+        out = team.mail.save(body)
+        team.db.log(request.state.who, "email.changed", f"Changed how email is sent (from {out['from']})")
+        return out
+
+    @r.delete("")
+    def clear(request: Request):
+        team.mail.clear()
+        team.db.log(request.state.who, "email.changed", "Switched email off")
+        return {"ok": True}
+
+    @r.post("/test")
+    def send_test(request: Request, body: dict = Body(...)):
+        to = clean_email(body.get("to") or request.state.who.email, "to")
+        note = team.mail.send([to], *test_message(team.public_url()))
+        return {"ok": True, "note": note}
+
+    return r
+
+
+# ---------------------------------------------------------------- schedules
+
+def schedule_routes(team: Team) -> APIRouter:
+    r = APIRouter(prefix="/api/schedules")
+
+    def what_to_scan(source, who: Identity) -> dict:
+        """The source of a schedule, checked for this person."""
+        if not isinstance(source, dict):
+            raise Problem("Choose what to scan", field="source")
+        folder = str(source.get("folder") or "").strip()
+        if not folder:
+            raise Problem("Enter a folder", field="folder")
+        folder = os.path.abspath(os.path.expanduser(folder))
+        team.check_folder(Path(folder), who)
+        return {"type": "folder", "folder": folder}
+
+    @r.get("")
+    def show_all():
+        return [team.schedules.public(s) for s in team.schedules.list()]
+
+    @r.post("")
+    def add(request: Request, body: dict = Body(...)):
+        who = request.state.who
+        body = {"private": team.settings.get("private", False), **body}
+        s = team.schedules.save(body, what_to_scan(body.get("source"), who), by=who.name)
+        team.db.log(who, "schedule.added", f"Added the schedule {s['name']} ({in_words(s)})")
+        return team.schedules.public(s)
+
+    @r.post("/preview")
+    def preview(body: dict = Body(...)):
+        s, t, times = clean_timing(body), time.time(), []
+        for _ in range(3):
+            t = next_run(s, t)
+            times.append(iso(t))
+        return {"when": in_words(s), "next": times}
+
+    @r.patch("/{schedule_id}")
+    def change(schedule_id: int, request: Request, body: dict = Body(...)):
+        who, old = request.state.who, team.schedules.get(schedule_id)
+        same = body.get("source") is None or body["source"] == old["source"]
+        s = team.schedules.save(body, old["source"] if same else what_to_scan(body["source"], who), by=who.name,
+                                schedule_id=schedule_id)
+        team.db.log(who, "schedule.changed", f"Changed the schedule {s['name']}")
+        return team.schedules.public(s)
+
+    @r.delete("/{schedule_id}")
+    def remove(schedule_id: int, request: Request):
+        s = team.schedules.get(schedule_id)
+        team.schedules.remove(schedule_id)
+        team.db.log(request.state.who, "schedule.removed", f"Deleted the schedule {s['name']}")
+        return {"ok": True}
+
+    @r.post("/{schedule_id}/run")
+    def run_now(schedule_id: int):
+        team.schedules.run_soon(schedule_id)
+        return {"queued": True}
+
+    @r.get("/{schedule_id}/history")
+    def history(schedule_id: int):
+        team.schedules.get(schedule_id)
+        return team.schedules.history(schedule_id)
 
     return r
 

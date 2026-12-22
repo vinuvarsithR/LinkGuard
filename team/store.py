@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
     new         INTEGER NOT NULL DEFAULT 0,
     still       INTEGER NOT NULL DEFAULT 0,
     fixed       INTEGER NOT NULL DEFAULT 0,
-    email       TEXT NOT NULL DEFAULT ''             -- sent / '' (nothing to send) / why it failed
+    email       TEXT NOT NULL DEFAULT ''             -- sent / '' (nothing to send) / why it was not sent
 );
 CREATE INDEX IF NOT EXISTS ix_schedule_runs ON schedule_runs(schedule_id, id);
 CREATE TABLE IF NOT EXISTS schedule_links (          -- links already known to be broken, per schedule
@@ -116,6 +116,16 @@ CREATE TABLE IF NOT EXISTS schedule_links (          -- links already known to b
     since       REAL NOT NULL,
     places      TEXT NOT NULL,                       -- JSON list of documents it was last seen in
     PRIMARY KEY (schedule_id, key)
+);
+CREATE TABLE IF NOT EXISTS outbox (                  -- emails about scheduled scans that still have to be sent
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_run_id INTEGER NOT NULL REFERENCES schedule_runs(id) ON DELETE CASCADE,
+    recipients      TEXT NOT NULL,                   -- JSON list
+    subject         TEXT NOT NULL,
+    text            TEXT NOT NULL,
+    html            TEXT NOT NULL,
+    tries           INTEGER NOT NULL DEFAULT 0,
+    next_try_at     REAL NOT NULL
 );
 """
 
