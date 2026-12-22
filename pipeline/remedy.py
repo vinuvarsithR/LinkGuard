@@ -58,6 +58,7 @@ class Candidate:
     bucket: str = ""          # AUTO / SUGGEST / MANUAL
     reasons: list = field(default_factory=list)
     unverified: bool = False  # offered although its content could not be compared (never AUTO)
+    ambiguous: bool = False   # one of several files with the same name (README.md, index.html): never AUTO
 
     def to_dict(self):
         return asdict(self)
@@ -145,7 +146,7 @@ def rule_score(c: Candidate) -> float:
 
 def rule_certain(c: Candidate) -> bool:
     if c.source == "local_file":
-        return c.title_sim >= 0.99
+        return c.title_sim >= 0.99 and not c.ambiguous
     return (c.source in ("permanent_redirect", "url_variant") and c.same_site
             and c.text_sim >= 0.9 and c.title_sim >= 0.9)
 
@@ -241,13 +242,19 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
 
     # local file links
     if result.label == "LOCAL_MISSING":
-        for p in find_local(url, repo_root):
+        found = find_local(url, repo_root)
+        wanted = Path(unquote(url)).name.lower()
+        same_name = [p for p in found if p.name.lower() == wanted]
+        for p in found:
             c = Candidate(url=str(p.relative_to(repo_root)).replace("\\", "/"), source="local_file",
                           source_name=SOURCE_NAME["local_file"], status_label="OK", status_name="Working",
                           title=p.name, same_site=True)
             c.title_sim = round(SequenceMatcher(None, p.name.lower(), Path(unquote(url)).name.lower()).ratio(), 3)
             c.text_sim = 1.0 if c.title_sim >= 0.99 else 0.5
             c.reasons.append(f"File with {'the same' if c.title_sim >= 0.99 else 'a similar'} name found in the folder")
+            if len(same_name) > 1:
+                c.ambiguous = True
+                c.reasons.append(f"{len(same_name)} files have this name, so a person must pick the right one")
             cands.append(score_candidate(c))
         return sorted(cands, key=lambda c: c.score, reverse=True)
 
