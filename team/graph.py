@@ -1,7 +1,7 @@
 """Microsoft Graph, called as an app (no person signs in): used for SharePoint and for sending mail from Microsoft 365.
 
 The administrator registers an app in Microsoft Entra and gives LinkGuard its tenant ID, client ID and client secret;
-README, "Connect SharePoint", has the steps.
+TEAM.md, "Connect SharePoint", has the steps.
 """
 from __future__ import annotations
 

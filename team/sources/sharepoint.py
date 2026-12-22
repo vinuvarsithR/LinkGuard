@@ -95,13 +95,14 @@ class SharePoint:
             if r.status_code in (400, 404) and len(parts) > least:
                 parts.pop()
                 continue
-            if r.status_code == 403:
+            if r.status_code in (401, 403):
                 raise Problem("The app may not read this site. In Entra it needs the application permission "
                               f"Sites.Read{'Write' if self.allow_write else ''}.All with admin consent (or "
                               "Sites.Selected and access to this site).", status=502, field="site_url")
             if r.status_code in (400, 404):
-                raise Problem(f"There is no site at https://{host}/{'/'.join(parts)} that the app may see.", status=502,
-                              field="site_url")
+                said = error_of(r)[1]
+                raise Problem(f"There is no site at https://{host}/{'/'.join(parts)} that the app may see."
+                              + (f" Microsoft says: {said[:200]}" if said else ""), status=502, field="site_url")
             raise self.graph.refusal(r)
 
     def _choose(self, libraries: list[dict]) -> dict:

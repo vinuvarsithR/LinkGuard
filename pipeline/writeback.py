@@ -280,6 +280,20 @@ def apply_changes(run_dir: Path, approved: list[dict], root: Path | None = None)
     return log
 
 
+def as_text(v):
+    """For a CSV cell: Excel runs text that starts like a formula, and this text comes from documents. The apostrophe
+    in front is Excel's own sign for "this is only text"."""
+    return "'" + v if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r")) else v
+
+
+def add_row(sheet, n: int, values: list):
+    """Row n of an Excel sheet, where openpyxl would turn text such as "=HYPERLINK(...)" into a live formula."""
+    sheet.append(values)
+    for i, v in enumerate(values, start=1):
+        if isinstance(v, str) and v.startswith("="):
+            sheet.cell(n, i).data_type = "s"
+
+
 def write_log(run_dir: Path, rows: list[dict]):
     path = run_dir / "change_log.csv"
     new = not path.exists()
@@ -289,7 +303,7 @@ def write_log(run_dir: Path, rows: list[dict]):
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         if new:
             w.writeheader()
-        w.writerows(rows)
+        w.writerows({k: as_text(v) for k, v in r.items()} for r in rows)
 
 
 # ---------------------------------------------------------------- Excel report
@@ -317,7 +331,7 @@ def write_report(run_dir: Path, state: dict) -> Path:
         w = csv.writer(f)
         w.writerow(["Path"] + hdr)
         for occ in state["occurrences"]:
-            w.writerow([place.get(occ["doc_path"], occ["doc_path"])] + row(occ)[1])
+            w.writerow([as_text(v) for v in (place.get(occ["doc_path"], occ["doc_path"]), *row(occ)[1])])
 
     wb = Workbook()
     ws = wb.active
@@ -331,7 +345,7 @@ def write_report(run_dir: Path, state: dict) -> Path:
         occs = occs[:XLSX_MAX_LINK_ROWS]
     for n, occ in enumerate(occs, start=2):
         r, values = row(occ)
-        ws.append(values)
+        add_row(ws, n, values)
         fill = fills.get(r.get("group", ""))
         if fill is not None:
             ws.cell(n, 5).fill = fill     # (ws.max_row re-scans the sheet on every call: quadratic)
@@ -348,9 +362,9 @@ def write_report(run_dir: Path, state: dict) -> Path:
     for n, (key, rem) in enumerate(state["remedies"].items(), start=2):
         r = state["results"][key]
         best = rem["candidates"][0] if rem["candidates"] else {}
-        rv.append([key, r["url"], r["name"], state["counts"].get(key, 1), best.get("url", ""), best.get("source_name", ""),
-                   best.get("score", ""), best.get("title_sim", ""), best.get("text_sim", ""),
-                   rem["decision"], "Y" if rem["decision"] == "AUTO" else "", "", ""])
+        add_row(rv, n, [key, r["url"], r["name"], state["counts"].get(key, 1), best.get("url", ""),
+                        best.get("source_name", ""), best.get("score", ""), best.get("title_sim", ""),
+                        best.get("text_sim", ""), rem["decision"], "Y" if rem["decision"] == "AUTO" else "", "", ""])
         dv.add(f"K{n}")
 
     for sheet in (ws, rv):

@@ -22,8 +22,8 @@ from pipeline.models import Models
 from pipeline.linkdb import LinkDB
 from pipeline.extract import SUPPORTED
 from pipeline.writeback import fixed_files
-from pipeline.netconfig import checker_network_kwargs, is_shared_host, status as network_status
-from team.access import Identity
+from pipeline.netconfig import checker_network_kwargs, status as network_status
+from team.access import Identity, others_can_reach
 from team.api import Team
 from team.common import Problem, plural
 from team.library import Library
@@ -43,7 +43,7 @@ def load_settings() -> dict:
      "host": "127.0.0.1", "port": 8000, "api_key": "", "allowed_roots": ["D:/Shared/Docs"],
      "check_workers": 16, "max_age_hours": 24, "public_url": "https://linkguard.example.com"}
     Environment variables LINKGUARD_HOST / LINKGUARD_PORT / LINKGUARD_API_KEY / LINKGUARD_PUBLIC_URL override the
-    file (handy in Docker). See README, "Running it for a team"."""
+    file (handy in Docker). TEAM.md explains the ones for a shared server."""
     s = {"private": False, "internal_domains": [], "use_models": True, "host": "127.0.0.1", "port": 8000,
          "api_key": "", "allowed_roots": [], "check_workers": 16, "max_age_hours": 24}
     if SETTINGS_FILE.exists():
@@ -60,7 +60,7 @@ def load_settings() -> dict:
 
 SETTINGS = load_settings()
 PORT = int(SETTINGS["port"])
-SHARED = is_shared_host(SETTINGS["host"])   # reachable from other machines: refuse private addresses by default
+SHARED = others_can_reach(SETTINGS)         # then people must sign in, and private addresses are refused by default
 _linkdb: LinkDB | None = None
 
 

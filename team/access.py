@@ -3,8 +3,8 @@
 Two situations:
 - One person on their own computer (the normal `start.bat`): the server only listens on localhost and nobody has made an
   account. There is no login and that person may do everything, exactly as before.
-- A team: as soon as the server listens on the network, or an api_key is set, or the first account exists, every request
-  needs a signed-in person whose role allows it.
+- A team: as soon as the server listens on the network, or has a public_url or an api_key in settings.json, or the first
+  account exists, every request needs a signed-in person whose role allows it.
 
 A route that nobody thought about is still protected: reading needs a viewer, changing anything needs a reviewer.
 """
@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+
+from pipeline.netconfig import is_shared_host
 
 COOKIE = "lg_session"
 
@@ -48,6 +50,11 @@ RULES = [                                 # first match wins
 ]
 RULES = [(m, re.compile(p), need) for m, p, need in RULES]
 ODD = re.compile(r"[\x00-\x1f\x7f]")      # no real address has control characters in it
+
+HEADERS = {
+    "X-Frame-Options": "DENY",            # no other website can show LinkGuard inside its own page to steal clicks
+    "Referrer-Policy": "same-origin",     # a website opened from a report does not learn where it was opened from
+}
 
 REFUSED = {
     SCAN: "Your role can read reports but not start scans. Ask an admin to make you a reviewer.",
@@ -92,6 +99,13 @@ def need_for(method: str, path: str) -> str | None:
     return MANAGE
 
 
+def others_can_reach(settings: dict) -> bool:
+    """Does this server serve more than the person at the computer it runs on: directly, or through a web server in
+    front of it that answers at public_url?"""
+    return (is_shared_host(settings.get("host"))
+            or is_shared_host(_host_name(urlsplit(str(settings.get("public_url") or "")).netloc)))
+
+
 def _host_name(host_header: str) -> str:
     try:
         return (urlsplit("//" + host_header).hostname or "").lower()
@@ -107,6 +121,20 @@ def _is_plain_name_or_ip(host: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+FORWARDED = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip")
+
+
+def _not_from_this_computer(request: Request) -> bool:
+    """Without a login only the person at this computer may talk to LinkGuard. Two ways others could get in:
+    - A web page points its own name at 127.0.0.1 ("DNS rebinding") and reads everything; its name is in the Host header.
+    - Somebody puts a web server in front of LinkGuard, which then reaches it from this computer for the whole network.
+      Many add headers that say so, and the browser names the address it really used in Origin or Referer."""
+    names = [_host_name(request.headers.get("host", ""))]
+    for h in ("origin", "referer"):
+        names.append(_host_name(request.headers.get(h, "").partition("//")[2].split("/")[0]))
+    return any(h in request.headers for h in FORWARDED) or not all(_is_plain_name_or_ip(n) for n in names)
 
 
 class Gate:
@@ -148,6 +176,12 @@ class Gate:
             return True
 
     async def __call__(self, request: Request, call_next):
+        response = await self._check(request, call_next)
+        for name, value in HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
+
+    async def _check(self, request: Request, call_next):
         path = request.scope["path"]     # what the router will match, already decoded
         if ODD.search(path):
             # the router ignores a line break at the end of an address, the rules above would not: refuse it
@@ -155,13 +189,11 @@ class Gate:
         if not path.startswith("/api/"):
             return await call_next(request)
 
-        login = self.login_required()
-        if not login and not _is_plain_name_or_ip(_host_name(request.headers.get("host", ""))):
-            # Without a login, only this computer may talk to LinkGuard. A web page could point its own name at
-            # 127.0.0.1 ("DNS rebinding") and then read everything; its name still shows in the Host header.
-            return _no(403, "Open LinkGuard at http://localhost instead")
         if request.method not in ("GET", "HEAD", "OPTIONS") and self._from_elsewhere(request):
             return _no(403, "This request came from another website, so it was refused")
+        if not self.login_required() and _not_from_this_computer(request):
+            return _no(403, "LinkGuard has no logins yet, so it only answers on the computer it runs on: open "
+                            "http://localhost there. To let others in, set public_url in settings.json (see TEAM.md).")
 
         who = self.identify(request)
         need = need_for(request.method, path)
@@ -174,6 +206,7 @@ class Gate:
         request.state.who = who
         response = await call_next(request)
         response.headers.setdefault("Cache-Control", "no-store")
+        response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
 

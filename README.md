@@ -26,6 +26,8 @@ pip install -r requirements-ml.txt
 The badge "Models: 3/3 on" in the top bar shows which models were loaded. With no models the app still
 runs, using its rules only.
 
+For a whole team, with logins, scans on a schedule, alert emails, SharePoint and Google Drive: see [TEAM.md](TEAM.md).
+
 ## Two modes, and private mode
 - **Demo sites** (default): a built-in fake website (port 8765) and fake Wayback Machine. Every problem type
   has one example, including a page that moved with no redirect (found by searching the site's own pages).
@@ -47,6 +49,7 @@ runs, using its rules only.
 | 4 Verify | `pipeline/remedy.py`, `pipeline/models.py` | **Model 2** gives P(same content as the original); thresholds chosen on validation data. Without it, the original rule score is used |
 | 5 Review | UI | Reviewer ticks the fixes to apply; nothing is written before this |
 | 6 Write back & log | `pipeline/writeback.py` | Edits link targets in a new copy (`name.fixed.ext`) for every supported type; originals backed up, never changed; every change goes to `change_log.csv` |
+| Team | `team/` | Logins and roles, scans on a schedule with alert emails, connected SharePoint and Google Drive libraries ([TEAM.md](TEAM.md)) |
 
 Fill the saved-copy store with an organisation's own pages (run inside the network, e.g. weekly):
 ```
@@ -103,11 +106,11 @@ original with every approval so far.
   `block_private_addresses: true` turns it on for a laptop too; the command line has `--block-private`.
 
 ## Running it for a team (server / Docker)
-`settings.json` (copy `settings.example.json`) can set `host`, `port`, `api_key`, `allowed_roots` (folders a scan may
-read), `check_workers`, `max_age_hours`, and the safety settings above. On a shared server, putting fixes into the
-original files must be switched on with `allow_replace_originals: true` and needs `allowed_roots`. The server refuses to listen on anything but localhost without an
-`api_key`; the browser UI asks for the key once. Docker: see the comment at the top of `Dockerfile`.
-Past scans are kept on disk and listed at `/api/runs` after a restart.
+[TEAM.md](TEAM.md) has the steps: https, the first admin account, roles, schedules, email, SharePoint, Google Drive, Docker.
+In short, `settings.json` (copy `settings.example.json`) sets `host` and `allowed_roots` (the folders a scan may read).
+As soon as other computers can reach LinkGuard, everybody has to sign in. On such a server, putting fixes into the
+original files must be switched on with `allow_replace_originals: true` and needs `allowed_roots`.
+Past scans are kept on disk and listed after a restart.
 Security rule: cloud metadata addresses (169.254.169.254 etc.) are never fetched, even after a redirect.
 
 ## The three trained models
@@ -141,7 +144,7 @@ Splitting by site means the test sites are never seen in training (no leakage).
 | Does the page-state model catch what rules miss? | `training/evaluate_page_state.py` | rules · model · both, on a **human-labelled** test set (`training/label_sheet.py`, with Cohen's kappa) |
 | Does the whole system fix real links better? | `training/evaluate_end_to_end.py` | rules only vs with models, on hand-labelled real links |
 
-Tests (no internet, no models needed): `python -m pytest -q`
+Tests (no internet, no models needed): `pip install -r requirements-dev.txt`, then `python -m pytest -q`
 
 ## Known limits
 - Plain-text URLs in PDF, Word, PowerPoint and Excel are reported, not rewritten (rewriting printed text breaks the
@@ -149,6 +152,8 @@ Tests (no internet, no models needed): `python -m pytest -q`
 - Old binary formats (.doc, .ppt, .xls) are not read; convert them first.
 - A replacement is only verified when there is a saved copy of the original to compare with; strong leads without
   one are offered as unverified suggestions for a person to check.
+- SharePoint, Google Drive, and email through Microsoft 365 or Gmail are tested against stand-ins only, not yet with real
+  accounts. Links in Google Sheets and Slides are found, but have to be changed by hand.
 - Behind an outbound proxy (HTTPS_PROXY) only the address name is checked against the private-address rule; the
   proxy itself should refuse private addresses.
 - The training sites are public stand-ins for a company intranet; results on a real intranet may differ.

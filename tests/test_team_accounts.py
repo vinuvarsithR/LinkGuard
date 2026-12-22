@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server
 from conftest import GOOD
 from team import accounts as accounts_mod
-from team.access import COOKIE, RULES, need_for
+from team.access import COOKIE, RULES, need_for, others_can_reach
 from team.common import Problem
 from team.store import Store
 
@@ -43,9 +43,9 @@ def test_laptop_start_has_no_login(site, tmp_path):
     assert s["login_required"] is False and s["setup_needed"] is False
     assert s["user"]["role"] == "owner" and all(s["can"].values())
     run_id, _ = a_finished_scan(tmp_path)
-    r = c.post(f"/api/apply/{run_id}", json={"reviewer": "Vinu", "approvals": [
+    r = c.post(f"/api/apply/{run_id}", json={"reviewer": "Meera", "approvals": [
         {"key": "https://old.example.org/form", "url": "https://new.example.org/form"}]})
-    assert r.json()["changes"][0]["approved_by"] == "Vinu"          # the name typed in the browser, as before
+    assert r.json()["changes"][0]["approved_by"] == "Meera"          # the name typed in the browser, as before
 
 
 def test_laptop_start_refuses_other_names_for_this_computer(site):
@@ -54,6 +54,30 @@ def test_laptop_start_refuses_other_names_for_this_computer(site):
     assert c.get("/api/runs", headers={"host": "evil.example.com:8000"}).status_code == 403
     for ok in ("localhost:8000", "127.0.0.1:8000", "[::1]:8000"):
         assert c.get("/api/runs", headers={"host": ok}).status_code == 200
+
+
+def test_a_web_server_in_front_of_a_laptop_start_opens_no_back_door(site):
+    """nginx and others talk to LinkGuard as "localhost" from the same computer, for everybody on the network."""
+    c, local = site(), {"host": "localhost:8000"}
+    for h in ({"x-forwarded-for": "10.0.0.7"}, {"forwarded": "for=10.0.0.7"}, {"referer": "https://linkguard.acme.com/"},
+              {"origin": "https://linkguard.acme.com", "sec-fetch-site": "same-origin"}):
+        for r in (c.get("/api/runs", headers=local | h), c.get("/api/session", headers=local | h),
+                  c.post("/api/run", json={"mode": "live", "folder": "/"}, headers=local | h)):
+            assert r.status_code == 403, h
+    assert c.get("/api/runs", headers=local | {"referer": "http://localhost:8000/?run=1"}).status_code == 200
+
+
+@pytest.mark.parametrize("settings, others", [
+    ({"host": "127.0.0.1"}, False), ({"host": "localhost", "public_url": "http://localhost:8000"}, False), ({}, False),
+    ({"host": "0.0.0.0"}, True), ({"host": "127.0.0.1", "public_url": "https://linkguard.acme.com"}, True)])
+def test_public_url_means_that_others_come_in_through_a_web_server(settings, others):
+    assert others_can_reach(settings) is others
+
+
+def test_other_websites_cannot_show_linkguard_inside_their_own_page(site):
+    c = site()
+    for r in (c.get("/"), c.get("/api/runs"), c.get("/api/runs", headers={"host": "evil.example.com"})):
+        assert r.headers["x-frame-options"] == "DENY"
 
 
 def test_other_websites_cannot_send_requests(site):

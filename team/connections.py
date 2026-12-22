@@ -239,7 +239,7 @@ class Connections:
 
     def _fetch(self, source, f: RemoteFile, folder: Path, rel: str, limit: int) -> str:
         """Download one document next to its place and swap it in, so that a scan never reads half a file."""
-        part, place = folder / PARTS / hashlib.sha1(f.id.encode()).hexdigest(), folder / rel
+        part, place = folder / PARTS / hashlib.sha256(f.id.encode()).hexdigest(), folder / rel
         try:
             source.download(f, part, limit)
             digest = sha256(part)
@@ -361,7 +361,7 @@ def safe_name(name: str) -> str:
     if len(v.encode("utf-8")) > 200:                 # Linux allows 255 bytes, and an Indian letter takes three
         stem, dot, ext = v.rpartition(".")
         ext = dot + ext if stem and len(ext) <= 10 else ""
-        tag = "~" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:6]
+        tag = "~" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:6]
         v = v.encode("utf-8")[:190 - len(ext)].decode("utf-8", "ignore").rstrip(". ") + tag + ext
     return v
 
@@ -379,7 +379,7 @@ def local_names(files: list[RemoteFile]) -> dict[str, str]:
     for item, path in sorted(paths.items(), key=lambda x: (x[1].casefold(), x[0])):
         if path.casefold() in taken or path.casefold() in folders:
             p = PurePosixPath(path)
-            path = str(p.with_name(f"{p.stem}~{hashlib.sha1(item.encode()).hexdigest()[:6]}{p.suffix}"))
+            path = str(p.with_name(f"{p.stem}~{hashlib.sha256(item.encode()).hexdigest()[:6]}{p.suffix}"))
         taken.add(path.casefold())
         out[item] = path
     return out
