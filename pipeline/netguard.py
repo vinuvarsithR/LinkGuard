@@ -47,14 +47,21 @@ def ip_is_public(ip: ipaddress._BaseAddress) -> bool:
 
 
 class AddressGuard:
-    def __init__(self, allow_hosts: Iterable[str] = (), allow_cidrs: Iterable[str] = ()):
+    def __init__(self, allow_hosts: Iterable[str] = (), allow_cidrs: Iterable[str] = (),
+                 share_hosts: Iterable[str] = ()):
+        """share_hosts: Windows file servers whose shares may be opened (from allowed_roots)."""
         self.allow_hosts = tuple(h.lower().strip(".") for h in allow_hosts if h)
+        self.share_hosts = tuple(h.lower().strip(".") for h in share_hosts if h)
         self.allow_nets = tuple(ipaddress.ip_network(c, strict=False) for c in allow_cidrs if c)
 
     # ------------------------------------------------------------ decisions
     def host_allowed_by_name(self, host: str) -> bool:
         h = (host or "").lower().strip(".").strip("[]")
         return any(h == a or h.endswith("." + a) for a in self.allow_hosts)
+
+    def share_allowed(self, host: str) -> bool:
+        h = (host or "").lower().strip(".")
+        return h in self.share_hosts or self.host_allowed_by_name(h)
 
     def ip_allowed(self, ip: str) -> bool:
         a = ipaddress.ip_address(ip.split("%")[0])

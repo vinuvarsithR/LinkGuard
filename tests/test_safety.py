@@ -420,3 +420,48 @@ def test_one_strange_address_does_not_stop_the_scan(tmp_path, monkeypatch):
     assert {r["url"]: r["label"] for r in run.state["results"].values()} == {
         "http://[bad": "INVALID_URL", "https://a.example:99999/x": "INVALID_URL", "http://a.example:abc/": "INVALID_URL",
         "b.md": "OK", "c.md": "NOT_CHECKED"}
+
+
+# ---------------------------------------------------------------- same-name files, network shares
+
+def test_several_files_with_the_same_name_is_never_auto(tmp_path):
+    docs = tmp_path / "docs"
+    for d in ("x", "y", "z"):
+        (docs / d).mkdir(parents=True)
+        (docs / d / "README.md").write_text(d, encoding="utf-8")
+    (docs / "index.md").write_text("[read me](old/README.md)\n", encoding="utf-8")
+    (docs / "other.md").write_text("[form](old/form-2021.pdf)\n", encoding="utf-8")
+    (docs / "y" / "form-2021.pdf").write_bytes(b"%PDF-1.4")
+    st = _scan(docs, tmp_path / "out").state
+    rem = st["remedies"]["file:old/README.md"]
+    assert rem["decision"] == "SUGGEST" and all(c["ambiguous"] for c in rem["candidates"])
+    assert st["remedies"]["file:old/form-2021.pdf"]["decision"] == "AUTO"     # only one such file: still AUTO
+
+
+def test_network_share_links_are_not_opened_on_a_shared_server(monkeypatch):
+    opened = []
+    monkeypatch.setattr(checkmod.Path, "exists", lambda self: opened.append(str(self)) or False)
+    ck = Checker(use_wayback=False, check_network=False, guard=AddressGuard())
+    for u in (r"\\attacker\share\x.docx", "file://attacker/share/x.docx", "//attacker/share/x"):
+        r = classify(ck, u, u, "local_file", doc_dir="/docs")
+        assert r.label == "BLOCKED" and "attacker" in r.rule
+    assert opened == []
+    ok = Checker(use_wayback=False, check_network=False, guard=AddressGuard(share_hosts=["files01"]))
+    assert classify(ok, r"\\files01\docs\x.docx", r"\\files01\docs\x.docx", "local_file").label == "LOCAL_MISSING"
+
+
+@pytest.mark.parametrize("url, path, host", [
+    ("file:///D:/a%20b.docx", "D:/a b.docx", ""), ("file://localhost/D:/x", "D:/x", ""), ("file:///home/x", "/home/x", ""),
+    ("file://files01/docs/x", "//files01/docs/x", "files01"), ("file:////files01/docs/x", "//files01/docs/x", "files01"),
+    ("file://///files01/docs/x", "//files01/docs/x", "files01"), ("%5C%5Cfiles01%5Cdocs", r"\\files01\docs", "files01"),
+    (r"file:///\\files01\docs", r"//files01\docs", "files01"), (r"/\files01\docs", r"/\files01\docs", "files01"),
+    ("../a%20b.docx", "../a b.docx", ""), ("sub/a.docx", "sub/a.docx", "")])
+def test_every_way_to_write_a_file_link(url, path, host):
+    assert (checkmod.local_path(url), checkmod.share_host(url)) == (path, host)
+
+
+def test_a_web_address_without_its_scheme_is_not_a_missing_file():
+    from pipeline.extract import fetchable, link_type, normalize
+    assert link_type("//cdn.example.com/a.html") == "web" and fetchable("//cdn.example.com/a") == "https://cdn.example.com/a"
+    assert normalize("//cdn.example.com/a") == normalize("https://cdn.example.com/a")
+    assert link_type("//files01/docs/x.docx") == "local_file" and link_type("a//b.c/d") == "local_file"

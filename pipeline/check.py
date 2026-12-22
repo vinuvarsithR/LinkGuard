@@ -556,10 +556,15 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if ltype in ("mailto", "internal", "other"):
         return res("NOT_CHECKED", f"{ltype} link: recorded, not fetched", "n/a")
     if ltype == "local_file":
+        p, host = local_path(url), share_host(url)
         target = local_target(url, doc_dir, ck.scope)
-        p = unquote(url.replace("file:///", "").replace("file://", ""))
         if ck.scope is not None and not _is_below(target, ck.scope):
             return res("NOT_CHECKED", "leads out of the connected library, so it was not checked", "n/a")
+        if host and ck.guard is not None and not ck.guard.share_allowed(host):
+            # looking at \\server\share makes Windows sign in to that server with LinkGuard's own account,
+            # which an uploaded document could use to collect its password hash
+            return res("BLOCKED", f"network share on {host}: not opened on a shared server "
+                                  "(add it to allowed_roots or allow_private_hosts)", "unknown")
         if target.exists() or ck.scope is not None and _in_any_case(target, ck.scope):
             return res("OK", f"local file exists: {target.name}", "high")
         return res("LOCAL_MISSING", f"local file not found: {p}", "high")
@@ -693,13 +698,37 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
 
 
+def local_path(url: str) -> str:
+    """The path in a link to a file, decoded: "D:/a b.docx" for "file:///D:/a%20b.docx", "//server/share/x" for
+    "file://server/share/x" and all other ways to write that. A relative path stays relative."""
+    p = unquote(url.strip())
+    if not p.lower().startswith("file:"):
+        return p
+    p = p[5:]
+    rest = p.lstrip("/\\")
+    slashes = len(p) - len(rest)
+    if slashes >= 2 and rest.lower().startswith("localhost/"):
+        rest, slashes = rest[len("localhost/"):], 3
+    if re.match(r"[A-Za-z]:", rest):                     # a Windows drive
+        return rest
+    return {0: "", 1: "/", 3: "/"}.get(slashes, "//") + rest
+
+
+def share_host(url: str) -> str:
+    """The server name of a link to a Windows network share, or "" for an ordinary path. It judges the decoded path,
+    the one that would be opened, because Windows takes /\\server/share and %5C%5Cserver%5Cshare as well."""
+    m = re.match(r"[\\/]{2,}([^\\/]+)", local_path(url))
+    return m[1] if m else ""
+
+
 def local_target(url: str, doc_dir: str, scope: Path | None = None) -> Path:
     """The file a relative or file: link points at, from the document's folder. "setup.md#install" and
     "form.pdf?v=2" point at setup.md and form.pdf (unless a file with the full name really exists).
     With a scope, files outside that folder are not even looked at."""
-    p = unquote(url.replace("file:///", "").replace("file://", ""))
+    p = local_path(url)
     full = Path(p) if Path(p).is_absolute() else Path(doc_dir) / p
-    if (scope is None or _is_below(full, scope)) and full.exists():
+    # a network share is never touched just to build a key
+    if not share_host(url) and (scope is None or _is_below(full, scope)) and full.exists():
         return full
     bare = re.split(r"[#?]", p, maxsplit=1)[0] or p
     return Path(bare) if Path(bare).is_absolute() else Path(doc_dir) / bare

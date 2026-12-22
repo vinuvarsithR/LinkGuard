@@ -19,6 +19,8 @@ SUPPORTED = {".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm", ".md", ".markdo
 # Plain-text URL pattern: http(s)://... or www....
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'{}|\\^`\[\]]+", re.I)
 TRAIL = ".,;:!?'\"*"
+# "//cdn.example.com/a.css": a web address with the scheme left out. "//server/share" has no dot: a file server
+NO_SCHEME = re.compile(r"//[\w-]+(\.[\w-]+)+(:\d+)?(/|$)")
 
 
 @dataclass
@@ -75,7 +77,7 @@ def link_type(u: str) -> str:
         return "mailto"
     if lu.startswith("#"):
         return "internal"
-    if lu.startswith(("http://", "https://", "www.")):
+    if lu.startswith(("http://", "https://", "www.")) or NO_SCHEME.match(lu):
         return "web"
     if lu.startswith("file:") or not re.match(r"^[a-z][a-z0-9+.-]*:", lu):
         return "local_file"
@@ -85,6 +87,8 @@ def link_type(u: str) -> str:
 def fetchable(u: str) -> str:
     if u.lower().startswith("www."):
         return "http://" + u  # old documents: let the site redirect to https
+    if NO_SCHEME.match(u):
+        return "https:" + u
     return u
 
 

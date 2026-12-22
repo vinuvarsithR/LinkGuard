@@ -13,7 +13,7 @@ from .extract import crawl
 from .check import Checker, CheckResult, classify, LABELS
 from .remedy import remediate, decide, forget_files
 from .writeback import write_report, apply_changes
-from .check import local_target
+from .check import local_path, local_target, share_host
 
 STAGES = ["extract", "detect", "replace", "verify", "writeback", "review"]
 
@@ -62,6 +62,8 @@ class Run:
         "form.md" in docs/ and "../form.md" in docs/sub/ are the same one. The key is the target's path relative
         to the scanned folder (fragment and query cut off); targets outside the folder keep their full path."""
         import os
+        if share_host(o["url"]):
+            return "file:" + local_path(o["url"]).split("#")[0].split("?")[0].replace("\\", "/")
         target = local_target(o["url"], str(Path(o["doc_path"]).parent), self.checker.scope)
         full = Path(os.path.normpath(os.path.abspath(target)))
         try:
