@@ -1,8 +1,10 @@
 """LinkGuard web app. Start with:  python server.py   then open http://localhost:8000"""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import queue
 import secrets
 import shutil
 import threading
@@ -22,6 +24,8 @@ from pipeline.linkdb import LinkDB
 from pipeline.extract import SUPPORTED
 from pipeline.writeback import fixed_files
 from pipeline.netconfig import checker_network_kwargs, is_shared_host, status as network_status
+from pipeline.explain import Explainer, NotInScan
+from pipeline.llm import LocalLLM
 
 ROOT = Path(__file__).parent
 WORK = ROOT / "workspace"
@@ -36,7 +40,7 @@ def load_settings() -> dict:
     """settings.json (optional), e.g.
     {"private": true, "internal_domains": ["corp.example.com"], "use_models": true,
      "host": "127.0.0.1", "port": 8000, "api_key": "", "allowed_roots": ["D:/Shared/Docs"],
-     "check_workers": 16, "max_age_hours": 24}
+     "check_workers": 16, "max_age_hours": 24, "use_explainer": true}
     Environment variables LINKGUARD_HOST / LINKGUARD_PORT / LINKGUARD_API_KEY override the file
     (handy in Docker)."""
     s = {"private": False, "internal_domains": [], "use_models": True, "host": "127.0.0.1", "port": 8000,
@@ -56,6 +60,9 @@ SETTINGS = load_settings()
 PORT = int(SETTINGS["port"])
 SHARED = is_shared_host(SETTINGS["host"])   # reachable from other machines: refuse private addresses by default
 _linkdb: LinkDB | None = None
+# words the explanations; optional, loaded at the first one (models/explainer, see pipeline/llm.py)
+explainer = Explainer(LocalLLM(MODELS_DIR / "explainer")
+                      if SETTINGS.get("use_explainer", SETTINGS.get("use_models", True)) else None)
 
 
 def get_linkdb() -> LinkDB:
@@ -146,7 +153,7 @@ def setup():
     return {"models": m.status if m else {"all": "off (use_models is false in settings.json)"},
             "private": SETTINGS["private"], "snapshots": get_store("snapshots").count(),
             "memory": get_linkdb().stats(), "formats": sorted(SUPPORTED),
-            "network": network_status(SETTINGS, SHARED)}
+            "network": network_status(SETTINGS, SHARED), "explainer": explainer.status()}
 
 
 @app.get("/api/runs")
@@ -230,6 +237,46 @@ def events(run_id: str, since: int = 0):
                 yield ": keep-alive\n\n"
             if done and i >= len(run.events):
                 break
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/explain/{run_id}")
+async def explain(run_id: str, request: Request, link: str = "", url: str = ""):
+    """What is wrong with one link and what the suggested page is, in plain English, as an event stream.
+    link: the link's key as in /api/state; url: which suggestion (default: the best one).
+    Each event carries {"text": whole sentences}; the last one {"done": true, "text": all of it, "source": "model" or
+    "rules", "model": name, "seconds": n}. Closing the stream stops the model. Nothing here can change a decision."""
+    events: queue.Queue = queue.Queue()
+    closed = threading.Event()
+
+    def work():
+        try:
+            run = get_run(run_id)
+            for e in explainer.stream(run.dir, run.state, link, url, closed.is_set):
+                events.put(e)
+        except (NotInScan, HTTPException):
+            events.put({"done": True, "error": "This link is not part of the scan."})
+        except Exception as e:
+            events.put({"done": True, "error": f"{type(e).__name__}: {e}"})
+
+    async def gen():
+        threading.Thread(target=work, daemon=True).start()
+        try:
+            while True:
+                try:
+                    e = await asyncio.to_thread(events.get, True, 0.5)
+                except queue.Empty:
+                    if await request.is_disconnected():
+                        return
+                    yield ": keep-alive\n\n"
+                    continue
+                yield f"data: {json.dumps(e, ensure_ascii=False)}\n\n"
+                if e.get("done"):
+                    return
+        finally:
+            closed.set()
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

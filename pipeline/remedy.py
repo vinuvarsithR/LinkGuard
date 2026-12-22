@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urlunsplit, unquote
 import datetime as dt
 
 from .check import (Checker, CheckResult, classify, title_sim, text_sim, reg_domain, host_of, LABELS)
+from .compare import compare_pages, page_facts
 from .textfmt import query_text, page_text
 
 SOURCE_PRIOR = {
@@ -36,6 +37,7 @@ SOURCE_NAME = {
     "sitemap": "Found in the site's own sitemap",
     "wayback": "Archived copy (Wayback Machine)",
 }
+COMPARED = 3      # candidates per link that get a stored comparison (the review screen shows a few, not all)
 VETO_LABELS = {"SOFT_404", "REDIRECT_HOMEPAGE", "PARKED", "OFF_TOPIC", "REDIRECT_SECTION"}
 
 
@@ -59,6 +61,7 @@ class Candidate:
     reasons: list = field(default_factory=list)
     unverified: bool = False  # offered although its content could not be compared (never AUTO)
     ambiguous: bool = False   # one of several files with the same name (README.md, index.html): never AUTO
+    compare: dict = field(default_factory=dict)   # what the two pages say and how they differ (pipeline/compare.py)
 
     def to_dict(self):
         return asdict(self)
@@ -239,6 +242,7 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
     """
     cands: list[Candidate] = []
     url = result.url
+    focus = f"{(context or {}).get('anchor', '')} {(context or {}).get('context', '')}"
 
     # local file links
     if result.label == "LOCAL_MISSING":
@@ -259,7 +263,7 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
         return sorted(cands, key=lambda c: c.score, reverse=True)
 
     # 1) the reference: archived original
-    arch = ck.reference(url, doc_date)
+    arch = ref = ck.reference(url, doc_date)
     if arch.get("ok"):
         emit("archive", {"key": result.key, "timestamp": arch["timestamp"], "title": arch["title"], "url": arch["url"],
                          "origin": arch.get("origin", "wayback")})
@@ -379,7 +383,27 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
 
     def rank(c: Candidate):
         return (level.get(c.bucket, 0), not c.unverified, c.source != "wayback", c.score)
-    return sorted(cands, key=rank, reverse=True)
+    cands.sort(key=rank, reverse=True)
+    for c in cands[:COMPARED]:
+        add_comparison(ck, c, arch if c.source == "wayback" else ref, focus)
+    return cands
+
+
+def add_comparison(ck: Checker, c: Candidate, original: dict, focus: str):
+    """Store what the two pages say and how they differ, for the plain-English explanation (pipeline/explain.py).
+    Runs after every decision is made and never touches the score or the bucket."""
+    page = None
+    if c.source != "wayback" and c.status_label in ("OK", "REDIRECT_OK"):
+        page = ck.fetch(c.url)                    # already in the checker's cache
+    if original.get("ok") and page is not None:
+        c.compare = compare_pages(original["title"], original["text"], page.title, page.text, focus)
+    elif original.get("ok"):                      # an archived copy IS the original; a blocked page cannot be read
+        c.compare = {"old": page_facts(original["title"], original["text"])}
+    elif page is not None:
+        c.compare = {"new": page_facts(page.title, page.text)}
+    if original.get("ok"):
+        c.compare["saved"] = fmt_ts(original["timestamp"])
+        c.compare["origin"] = original.get("origin", "wayback")
 
 
 def decide(cands: list[Candidate]) -> str:

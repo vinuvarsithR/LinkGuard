@@ -4,6 +4,7 @@
   python -m pipeline.cli apply RUN_DIR [--review RUN_DIR/link_report.xlsx] [--auto-only] [--reviewer NAME]
   python -m pipeline.cli replace RUN_DIR [--list] [--file REL]...
   python -m pipeline.cli undo RUN_DIR [--file REL]... [--force]
+  python -m pipeline.cli explain RUN_DIR [--no-model]
   python -m pipeline.cli stats
 
 `scan` writes results.json, link_report.xlsx (with a Review sheet) and prints a summary.
@@ -11,6 +12,8 @@ A reviewer fills the Review sheet's "Approve (Y/N)" and "Override URL" columns i
 `apply` writes fixed copies of every affected file and appends to change_log.csv.
 `replace` puts those fixed copies into the original files (only files unchanged since the scan; atomic swap);
 `undo` puts the originals back. Both are logged in replace_log.csv.
+`explain` writes a short plain-English explanation of every suggestion into the Review sheet (`scan --explain` does it
+right after the scan). It never fills in or changes a decision.
 Exit code of `scan`: 0 = nothing at the --fail-on level, 2 = problems found, 1 = error.
 """
 from __future__ import annotations
@@ -85,6 +88,8 @@ def cmd_scan(a) -> int:
         print(f"Fixes: {b.get('AUTO', 0)} auto · {b.get('SUGGEST', 0)} to approve · {b.get('MANUAL', 0)} manual "
               f"({summ.get('occurrences_to_fix', 0)} places in files)")
         print(f"Report: {run.dir / 'link_report.xlsx'}")
+    if a.explain:
+        explain_run(run, a.models, quiet=a.quiet or a.json)
     levels = {"none": set(), "broken": {"broken"}, "wrong": {"broken", "wrong"}}
     bad = levels[a.fail_on]
     return 2 if any(g in bad for g in summ.get("groups", {}) if summ["groups"][g]) else 0
@@ -139,6 +144,35 @@ def cmd_apply(a) -> int:
     return 0
 
 
+def explain_run(run, models_dir, use_model: bool = True, quiet: bool = False) -> int:
+    from .explain import Explainer, add_to_report
+    from .llm import LocalLLM
+    ex = Explainer(LocalLLM(Path(models_dir) / "explainer") if use_model else None)
+    st = ex.status()
+    if not quiet:
+        print(f"Explanations: {'worded by ' + st['model'] if st['on'] else st['note']}")
+    texts = {}
+    for n, key in enumerate(run.state["remedies"], start=1):
+        out = ex.text(run.dir, run.state, key)
+        texts[key] = out["text"]
+        if not quiet:
+            print(f"\n[{n}/{len(run.state['remedies'])}] {run.state['results'][key]['url']}\n  {out['text']}")
+    report = run.dir / "link_report.xlsx"
+    try:
+        done = add_to_report(report, texts) if report.exists() else 0
+    except PermissionError:
+        print(f"{report} is open in another program: close it and run explain again.", file=sys.stderr)
+        return 1
+    if not quiet:
+        print(f"\n{done} explanations added to the Review sheet of {report}")
+    return 0
+
+
+def cmd_explain(a) -> int:
+    from .runner import Run
+    return explain_run(Run.load(Path(a.run_dir)), a.models, not a.no_model)
+
+
 def cmd_stats(a) -> int:
     from .linkdb import LinkDB
     print(json.dumps(LinkDB(a.db).stats(), indent=1))
@@ -188,6 +222,7 @@ def main(argv=None) -> int:
     sc.add_argument("--extract-workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     sc.add_argument("--timeout", type=float, default=12.0)
     sc.add_argument("--fail-on", choices=["none", "broken", "wrong"], default="none")
+    sc.add_argument("--explain", action="store_true", help="also explain every suggestion in plain English")
     sc.add_argument("--json", action="store_true")
     sc.add_argument("--quiet", action="store_true")
     sc.set_defaults(fn=cmd_scan)
@@ -212,6 +247,12 @@ def main(argv=None) -> int:
     apl.add_argument("--auto-only", action="store_true", help="apply only AUTO decisions, no review sheet")
     apl.add_argument("--reviewer")
     apl.set_defaults(fn=cmd_apply)
+
+    xp = sub.add_parser("explain", help="explain every suggestion in plain English, in the Review sheet")
+    xp.add_argument("run_dir")
+    xp.add_argument("--models", default=str(ROOT / "models"))
+    xp.add_argument("--no-model", action="store_true", help="let the rules write the text, without the language model")
+    xp.set_defaults(fn=cmd_explain)
 
     stt = sub.add_parser("stats", help="what the database holds")
     stt.set_defaults(fn=cmd_stats)

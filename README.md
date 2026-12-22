@@ -5,7 +5,8 @@ finds a replacement, checks that the replacement really is the same content as t
 approved fixes into copies of the files with a full change log.
 
 It is built to run **inside an organisation's own network**: it keeps its own saved copy of every page,
-it never sends internal addresses to an outside service, and its three trained models run on a normal laptop CPU.
+it never sends internal addresses to an outside service, and its three trained models and the small language model that
+explains its suggestions run on a normal laptop CPU.
 
 ## Run it (Windows, on your laptop)
 Double-click `start.bat`. The first run creates a virtual environment and installs the libraries.
@@ -24,7 +25,8 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-ml.txt
 ```
 The badge "Models: 3/3 on" in the top bar shows which models were loaded. With no models the app still
-runs, using its rules only.
+runs, using its rules only. The language model that explains suggestions is a separate, optional step: see
+"Explanations in plain English" below.
 
 ## Two modes, and private mode
 - **Demo sites** (default): a built-in fake website (port 8765) and fake Wayback Machine. Every problem type
@@ -46,6 +48,7 @@ runs, using its rules only.
 | 3 Find | `pipeline/remedy.py`, `pipeline/index.py` | Candidates: permanent redirect, small address changes, moved local file, **search of your own pages (BM25 + model 1, fused with RRF)**, archived copy |
 | 4 Verify | `pipeline/remedy.py`, `pipeline/models.py` | **Model 2** gives P(same content as the original); thresholds chosen on validation data. Without it, the original rule score is used |
 | 5 Review | UI | Reviewer ticks the fixes to apply; nothing is written before this |
+| Explain | `pipeline/compare.py`, `pipeline/explain.py`, `pipeline/llm.py` | Says in plain English what is wrong with a link and what the suggested page is. Rules state the facts, an optional small language model says what each page is about. It decides nothing |
 | 6 Write back & log | `pipeline/writeback.py` | Edits link targets in a new copy (`name.fixed.ext`) for every supported type; originals backed up, never changed; every change goes to `change_log.csv` |
 
 Fill the saved-copy store with an organisation's own pages (run inside the network, e.g. weekly):
@@ -61,6 +64,7 @@ python -m pipeline.cli apply workspace\runs\<run id> --auto-only       # applies
 python -m pipeline.cli replace workspace\runs\<run id> --list          # what can go into the real files
 python -m pipeline.cli replace workspace\runs\<run id>                 # put the fixes into the originals
 python -m pipeline.cli undo workspace\runs\<run id>                    # put the originals back
+python -m pipeline.cli explain workspace\runs\<run id>                 # explain every suggestion, in the Review sheet
 python -m pipeline.cli stats                                           # what the scan memory holds
 ```
 The reviewer workflow without the browser: `scan` → open `link_report.xlsx`, sheet **Review**, put `Y` in
@@ -71,6 +75,44 @@ Repeat scans reuse link checks younger than `--max-age-hours` (default 24; timeo
 Measured on Claude's Linux test machine (4 cores), 2,000 synthetic files (half .docx, half .md), 20,000 links,
 300 unique, all on the local demo site (`--private --no-models`): first scan 25.6 s, repeat scan 3.2 s
 (62.6 s and 38.5 s before fixing a slow loop in the Excel report, a bug that was also in the original code).
+
+## Explanations in plain English
+Every suggestion comes with a short paragraph for the person who has to decide. This one was written for a link into the
+Django manual, version 1.11, whose page now redirects to version 4.2:
+
+> This link still works, but the site now sends it to a new address. The site marks this as a permanent move. The original
+> page was about Django's formatting system for displaying dates, times, and numbers in templates and forms. The suggested
+> page has the same text with some changes: about 86% of the original's wording is still there. The title now says “4.2.11”
+> instead of “1.11.11”. One passage that changed: “The formatting system is enabled by default” (it used to say “disabled”).
+
+You see it in the review screen, in the Excel report (`scan --explain`, or `explain` after a scan) and as a stream at
+`/api/explain/<run id>?link=<key>`. Three parts write it, and each may only do its own job:
+
+1. **Rules** state everything that was measured or decided: what is wrong, how the page was found, how much of the
+   original's wording is still there, a changed title, one changed passage (always quoted, never retold) and what a
+   person still has to look at. Without a language model the rules write the whole paragraph.
+2. **A small language model** says in one sentence what each page is about. It runs inside LinkGuard on the CPU, so no
+   page text leaves the computer. When the two pages share little wording it may add "The two pages look like they are
+   about different subjects." It may raise that doubt, but it is never shown to say that two pages match.
+3. **A checker** reads each of its sentences before anyone sees it. A sentence with a number, name, quotation or subject
+   that is not on the page, with a web address, or that calls something safe, correct or approved is thrown away, and the
+   page's title is given instead.
+
+The paragraph has no say in anything. It is written after the decision, kept in a file of its own
+(`explanations.json`), and nothing that decides, applies or replaces ever reads that file. Pages can contain hidden
+instructions for language models: their text goes in marked as text, so it cannot pose as a command, and the checker
+catches what still gets through. How often it is wrong, and how well tricks work on it, is measured in
+[`training/RESULTS.md`](training/RESULTS.md).
+
+To add the language model (once, a 2.6 GB download; it takes about 4 GB of memory while it is working):
+```
+pip install -r requirements-llm.txt
+python -m pipeline.get_explainer
+```
+The second command downloads Gemma 4 E2B (Google, Apache 2.0 licence) into `models/explainer/` and only keeps it if its
+checksum is the one that was tested. On a computer without internet, copy the file there and run it with `--check`.
+The model is loaded at the first explanation and its memory is given back after ten quiet minutes. `"use_explainer":
+false` in `settings.json` turns it off. Another `.gguf` chat model in that folder also works, but it has not been measured.
 
 ## Fixed copies, and putting fixes into the real files
 `apply` never touches your files. It writes fixed copies to `workspace/runs/<run id>/fixed/`, keeping each file's
@@ -140,6 +182,7 @@ Splitting by site means the test sites are never seen in training (no leakage).
 | Is the trained verifier better than the hand-set score? | `training/evaluate_verifier.py` | rules vs model (precision/recall at the suggest and auto thresholds, ROC-AUC, calibration error) |
 | Does the page-state model catch what rules miss? | `training/evaluate_page_state.py` | rules · model · both, on a **human-labelled** test set (`training/label_sheet.py`, with Cohen's kappa) |
 | Does the whole system fix real links better? | `training/evaluate_end_to_end.py` | rules only vs with models, on hand-labelled real links |
+| Are the explanations true, and can a page trick them? | `training/make_explain_cases.py`, `training/evaluate_explain.py` | sentences next to their pages, planted mistakes, hidden instructions |
 
 Tests (no internet, no models needed): `python -m pytest -q`
 
@@ -152,4 +195,6 @@ Tests (no internet, no models needed): `python -m pytest -q`
 - Behind an outbound proxy (HTTPS_PROXY) only the address name is checked against the private-address rule; the
   proxy itself should refuse private addresses.
 - The training sites are public stand-ins for a company intranet; results on a real intranet may differ.
+- Explanations are in English. For a page in another language the pages are still compared, but the language model's
+  sentence cannot be checked against it, so the page's title is shown instead.
 - Page-state training labels come from the rules (weak labels), so the model is only judged on human labels.

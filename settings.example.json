@@ -5,6 +5,7 @@
     "intranet.example.com"
   ],
   "use_models": true,
+  "use_explainer": true,
   "host": "127.0.0.1",
   "port": 8000,
   "api_key": "",
