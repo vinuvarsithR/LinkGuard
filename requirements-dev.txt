@@ -1,0 +1,5 @@
+# For running the tests:  pip install -r requirements-dev.txt   then   python -m pytest -q
+-r requirements.txt
+pytest>=8
+pytest-xdist>=3
+aiosmtpd>=1.4.6

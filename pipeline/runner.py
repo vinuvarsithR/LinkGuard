@@ -5,25 +5,38 @@ import json
 import queue
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .extract import crawl
-from .check import Checker, classify, LABELS
-from .remedy import remediate, decide
+from .check import Checker, CheckResult, classify, LABELS
+from .remedy import remediate, decide, forget_files
 from .writeback import write_report, apply_changes
-from .check import local_target, share_host
+from .check import local_path, local_target, share_host
 
 STAGES = ["extract", "detect", "replace", "verify", "writeback", "review"]
+
+# answers that may only mean "bad moment": a scheduled scan looks at these links a second time before it believes them
+SECOND_LOOK = {"TIMEOUT", "CONNECTION_FAILURE", "DNS_FAILURE", "SERVER_ERROR", "OFFLINE"}
 
 
 class Run:
     def __init__(self, run_id: str, folder: Path, out_root: Path, checker_kwargs: dict, workers: int = 8,
-                 linkdb=None, extract_workers: int = 1, animate: bool = False, verbose_limit: int = 3000):
+                 linkdb=None, extract_workers: int = 1, animate: bool = False, verbose_limit: int = 3000,
+                 info: dict | None = None, prepare=None, describe=None, second_look: float = 0.0,
+                 check_age: float | None = None, remedy_age: float | None = None):
         """linkdb: pipeline.linkdb.LinkDB to reuse work between scans (or None).
         extract_workers: processes used to read files. animate: slow the link list down for the demo UI.
         verbose_limit: above this many links, per-link events are replaced by progress events
-        (a browser cannot usefully show 100k rows arriving one by one)."""
+        (a browser cannot usefully show 100k rows arriving one by one).
+        info: facts to keep with the results, such as {"source": ..., "started_by": ...}.
+        prepare: called with this run before the first file is read (fetches a connected library into `folder`).
+        describe: document -> extra fields for the report (its web address and path in that library).
+        second_look: seconds to wait before checking links that did not answer once more (scheduled scans).
+        check_age: reuse answers from other scans only up to this many seconds old (None: linkdb's own limit, a day.
+        That is wrong for a daily scan, which would find yesterday's answers just young enough and check nothing).
+        remedy_age: the same for replacements found earlier; given, they are also reused after a new check."""
         self.id = run_id
         self.linkdb = linkdb
         self.extract_workers = extract_workers
@@ -37,8 +50,12 @@ class Run:
         self.events: list[dict] = []
         self.cond = threading.Condition()
         self.done = False
+        self.prepare, self.describe, self.second_look = prepare, describe, second_look
+        self.check_age, self.remedy_age = check_age, remedy_age
+        self.originals_in = None    # set for a connected library: puts fixes back there instead of on this disk
+        self.writing = threading.RLock()     # two reviewers approving at the same moment: one after the other
         self.state = {"id": run_id, "folder": str(folder), "documents": [], "occurrences": [],
-                      "results": {}, "remedies": {}, "counts": {}, "summary": {}, "changes": []}
+                      "results": {}, "remedies": {}, "counts": {}, "summary": {}, "changes": [], **(info or {})}
 
     def local_key(self, o: dict) -> str:
         """One key per target FILE, not per spelling: "setup.md" in a/ and in b/ are different links, and
@@ -46,8 +63,8 @@ class Run:
         to the scanned folder (fragment and query cut off); targets outside the folder keep their full path."""
         import os
         if share_host(o["url"]):
-            return "file:" + o["url"].replace("\\", "/").split("#")[0].split("?")[0]
-        target = local_target(o["url"], str(Path(o["doc_path"]).parent))
+            return "file:" + local_path(o["url"]).split("#")[0].split("?")[0].replace("\\", "/")
+        target = local_target(o["url"], str(Path(o["doc_path"]).parent), self.checker.scope)
         full = Path(os.path.normpath(os.path.abspath(target)))
         try:
             rel = full.relative_to(Path(os.path.abspath(self.folder)))
@@ -75,13 +92,19 @@ class Run:
         try:
             self._pipeline()
         except Exception as e:
-            import traceback
-            traceback.print_exc()
-            self.emit("error", {"message": f"{type(e).__name__}: {e}"})
+            message = getattr(e, "detail", "")      # a sentence written for people (team.common.Problem)
+            if not message:
+                traceback.print_exc()
+                message = f"{type(e).__name__}: {e}"
+            self.state["error"] = message
+            self.emit("error", {"message": message})
         finally:
-            self.done = True
-            self.save()
-            self.emit("done", {})
+            try:
+                self.save()
+            finally:
+                with self.cond:     # together, so nobody sees "done" without its event or before the results are saved
+                    self.done = True
+                    self.emit("done", {})
 
     def _pipeline(self):
         st = self.state
@@ -92,18 +115,25 @@ class Run:
         st["setup"] = {"models": models.status if models else {}, "private": self.checker.private,
                        "snapshots": self.checker.snapshots.count() if self.checker.snapshots is not None else 0}
         self.emit("setup", st["setup"])
+        if self.prepare is not None:
+            self.prepare(self)
         self.emit("stage", {"stage": "extract", "status": "running"})
+        forget_files(self.folder)
         doc_dates = {}
         cached_docs = 0
         for doc in crawl(self.folder, cache=self.linkdb, workers=self.extract_workers):
-            st["documents"].append(doc.to_dict())
+            about = doc.to_dict()
+            if self.describe is not None:
+                about.update(self.describe(doc))
+            st["documents"].append(about)
             quiet = len(st["occurrences"]) >= self.verbose_limit
             if not quiet:
-                self.emit("document", doc.to_dict())
+                self.emit("document", about)
             elif len(st["documents"]) % 200 == 0:
                 self.emit("progress", {"stage": "extract", "done": len(st["documents"]), "total": 0})
             for occ in doc.links:
                 d = occ.to_dict()
+                d["doc_name"] = about["name"]
                 if d["link_type"] == "local_file":
                     d["key"] = self.local_key(d)
                 d["id"] = len(st["occurrences"])
@@ -123,15 +153,26 @@ class Run:
         # 2. detect
         self.emit("stage", {"stage": "detect", "status": "running"})
 
+        def shared(o) -> bool:
+            """May other scans use this answer? Not for local links: they depend on the document's folder. Not for links
+            into a connected library either: asking it again is quick, and a document may have moved a minute ago."""
+            return (self.linkdb is not None and o.get("link_type") == "web"
+                    and not self.checker.library_of(o["url"]))
+
         def check_one(o):
-            # local links depend on the document's folder, so only web results are shared between scans
-            if self.linkdb is not None and o["link_type"] == "web":
-                hit = self.linkdb.get_check(o["key"])
+            if shared(o):
+                hit = self.linkdb.get_check(o["key"], self.check_age)
                 if hit is not None:
                     return hit
             doc_dir = str(Path(o["doc_path"]).parent)
-            r = classify(self.checker, o["key"], o["url"], o["link_type"], doc_dir, doc_dates.get(o["key"], "")).to_dict()
-            if self.linkdb is not None and o["link_type"] == "web":
+            try:
+                r = classify(self.checker, o["key"], o["url"], o["link_type"], doc_dir, doc_dates.get(o["key"], "")).to_dict()
+            except Exception as e:       # never let one link stop the run
+                traceback.print_exc()
+                return CheckResult(key=o["key"], url=o["url"], label="NOT_CHECKED", name=LABELS["NOT_CHECKED"][0],
+                                   group="unknown", confidence="n/a",
+                                   rule=f"could not be checked ({type(e).__name__})").to_dict()
+            if shared(o):
                 self.linkdb.put_check(o["key"], r)
             return r
 
@@ -146,6 +187,19 @@ class Run:
                     self.emit("checked", r)
                 elif n % 200 == 0:
                     self.emit("progress", {"stage": "detect", "done": n, "total": len(uniq)})
+        if self.second_look > 0:
+            again = [uniq[k] for k, r in st["results"].items() if r["label"] in SECOND_LOOK]
+            if again:
+                self.emit("stage", {"stage": "detect", "status": "running", "second_look": len(again),
+                                    "wait_seconds": self.second_look})
+                time.sleep(self.second_look)
+                for o in again:
+                    self.checker.forget(o["url"])
+                with ThreadPoolExecutor(self.workers) as ex:
+                    for r in ex.map(check_one, again):
+                        st["results"][r["key"]] = r
+                        if len(uniq) <= self.verbose_limit:
+                            self.emit("checked", r)
         if self.checker.offline_seen:
             off = sum(1 for r in st["results"].values() if r["label"] == "OFFLINE")
             self.emit("network", {"offline_links": off,
@@ -189,16 +243,18 @@ class Run:
         self.emit("stage", {"stage": "replace", "status": "running", "count": len(todo)})
         self.emit("stage", {"stage": "verify", "status": "running"})
 
-        from .check import CheckResult
-
         def fix_one(r):
-            web = uniq.get(r["key"], {}).get("link_type") == "web"
-            if self.linkdb is not None and web and "cached_at" in r:
-                hit = self.linkdb.get_remedy(r["key"], r["label"])
+            keep = shared(uniq.get(r["key"], {}))
+            if keep and ("cached_at" in r or self.remedy_age is not None):
+                hit = self.linkdb.get_remedy(r["key"], r["label"], self.remedy_age)
                 if hit is not None:
                     return r["key"], hit
-            key, cands = _fix(r)
-            if self.linkdb is not None and web:
+            try:
+                key, cands = _fix(r)
+            except Exception:            # never let one link stop the run: this one is left to a person
+                traceback.print_exc()
+                return r["key"], []
+            if keep:
                 self.linkdb.put_remedy(key, r["label"], cands)
             return key, cands
 
@@ -242,6 +298,10 @@ class Run:
     # ------------------------------------------------------------ apply
     def apply(self, approvals: list[dict], reviewer: str = "reviewer") -> list[dict]:
         """approvals: [{key, url}] -> write fixed copies for every occurrence of each key."""
+        with self.writing:
+            return self._apply(approvals, reviewer)
+
+    def _apply(self, approvals: list[dict], reviewer: str) -> list[dict]:
         st = self.state
         self.emit("stage", {"stage": "writeback", "status": "running"})
         items = []
@@ -275,20 +335,29 @@ class Run:
         return log
 
     # ------------------------------------------------------------ put fixes into the originals (with undo)
+    def _place(self):
+        """What puts fixes into the originals: files on this computer, or a connected SharePoint / Drive library.
+        Both have overview, replace_originals and undo, and follow the same rules."""
+        if self.originals_in is not None:
+            return self.originals_in
+        if (self.state.get("source") or {}).get("connection_id"):
+            raise RuntimeError("This scan is of a connected library. Put its fixes back from the LinkGuard web page.")
+        from . import replace
+        return replace
+
     def originals(self) -> list[dict]:
-        from .replace import overview
-        return overview(self.dir)
+        return self._place().overview(self.dir)
 
     def replace_originals(self, files: list[str] | None = None, by: str = "reviewer") -> list[dict]:
-        from .replace import replace_originals
-        out = replace_originals(self.dir, files, by)
+        with self.writing:
+            out = self._place().replace_originals(self.dir, files, by)
         for row in out:
             self.emit("replaced", row)
         return out
 
     def undo(self, files: list[str] | None = None, by: str = "reviewer", force: bool = False) -> list[dict]:
-        from .replace import undo
-        out = undo(self.dir, files, by, force)
+        with self.writing:
+            out = self._place().undo(self.dir, files, by, force)
         for row in out:
             self.emit("undone", row)
         return out

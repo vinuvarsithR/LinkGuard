@@ -231,6 +231,10 @@ labels/*.csv
 settings.json
 Claude outputs/
 
+# certificates and private keys
+*.pem
+*.key
+
 # generated at startup by make_samples.py
 demo_docs/
 

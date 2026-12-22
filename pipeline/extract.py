@@ -5,7 +5,7 @@ import datetime as dt
 import hashlib
 import re
 from dataclasses import dataclass, field, asdict
-from pathlib import Path
+from pathlib import Path, PurePath
 from urllib.parse import urlsplit, urlunsplit
 
 import pymupdf  # PyMuPDF
@@ -19,6 +19,10 @@ SUPPORTED = {".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm", ".md", ".markdo
 # Plain-text URL pattern: http(s)://... or www....
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'{}|\\^`\[\]]+", re.I)
 TRAIL = ".,;:!?'\"*"
+# "//cdn.example.com/a" in a web page or Markdown is a web address without its scheme. In a Word file the same text would
+# be a Windows file server, and "//files01/docs" (no dot) is one everywhere.
+NO_SCHEME = re.compile(r"//[\w-]+(\.[\w-]+)+(:\d+)?(/|$)")
+WEB_TEXT = (".html", ".htm", ".md", ".markdown")
 
 
 @dataclass
@@ -93,12 +97,12 @@ def normalize(u: str) -> str:
     u = fetchable(u)
     try:
         p = urlsplit(u)
-    except ValueError:
+        port = p.port
+    except ValueError:         # "http://[x" or a port that is not a number
         return u
     if not p.scheme or not p.netloc:
         return u
     host = (p.hostname or "").lower()
-    port = p.port
     netloc = host
     if port and not ((p.scheme == "http" and port == 80) or (p.scheme == "https" and port == 443)):
         netloc = f"{host}:{port}"
@@ -145,11 +149,13 @@ def find_plain_urls(text: str):
 
 
 def make_occ(doc: Document, location, raw, anchor, ctx, source, clickable) -> Occurrence:
+    u = "https:" + raw if NO_SCHEME.match(raw) and doc.path.lower().endswith(WEB_TEXT) else raw
+    kind = link_type(u)
     return Occurrence(
         doc_path=doc.path, doc_name=doc.name, location=location, raw_url=raw,
-        url=fetchable(raw), key=normalize(raw) if link_type(raw) == "web" else raw,
+        url=fetchable(u), key=normalize(u) if kind == "web" else raw,
         anchor_text=squash(anchor), context=squash(ctx), source=source,
-        clickable=clickable, link_type=link_type(raw),
+        clickable=clickable, link_type=kind,
     )
 
 
@@ -426,15 +432,16 @@ EXTRACTORS = {".pdf": extract_pdf, ".docx": extract_docx, ".pptx": extract_pptx,
 
 # ---------------------------------------------------------------- crawl
 
+def wanted(rel: PurePath) -> bool:
+    """Is this a document to scan? rel: its path below the scanned folder."""
+    return (rel.suffix.lower() in SUPPORTED and not rel.name.startswith(("~$", ".~lock"))
+            and not any(part.startswith(".") for part in rel.parts)
+            and ".fixed" not in rel.stem and "_backup" not in rel.parts)
+
+
 def list_files(root: Path) -> list[Path]:
     root = Path(root)
-    return sorted(
-        p for p in root.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED
-        and not p.name.startswith(("~$", ".~lock"))
-        and not any(part.startswith(".") for part in p.relative_to(root).parts)
-        and ".fixed" not in p.stem and "_backup" not in p.parts
-    )
+    return sorted(p for p in root.rglob("*") if wanted(p.relative_to(root)) and p.is_file())
 
 
 def extract_file(path: Path | str) -> Document:
@@ -477,7 +484,10 @@ def crawl(root: Path, cache=None, workers: int = 1):
     todo = []
     for path in files:
         if cache is not None:
-            st = path.stat()
+            try:
+                st = path.stat()
+            except FileNotFoundError:        # deleted since the folder was listed
+                continue
             hit = cache.get_doc(str(path), st.st_size, st.st_mtime_ns)
             if hit is not None:
                 yield doc_from_dict(hit)
@@ -485,7 +495,7 @@ def crawl(root: Path, cache=None, workers: int = 1):
         todo.append(path)
 
     def store(doc):
-        if cache is not None and doc.status == "ok":
+        if cache is not None and doc.status == "ok" and Path(doc.path).exists():
             st = Path(doc.path).stat()
             cache.put_doc(doc.path, st.st_size, st.st_mtime_ns, doc_to_cache(doc))
         return doc
