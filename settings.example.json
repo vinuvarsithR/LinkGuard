@@ -5,8 +5,14 @@
     "intranet.example.com"
   ],
   "use_models": true,
+  "use_explainer": true,
   "host": "127.0.0.1",
   "port": 8000,
+  "public_url": "",
+  "https_cert": "",
+  "https_key": "",
+  "trusted_proxies": "",
+  "session_hours": 12,
   "api_key": "",
   "allowed_roots": [],
   "check_workers": 16,
@@ -17,5 +23,7 @@
   "render_js": "auto",
   "browser_path": "",
   "offline_wait_seconds": 60,
-  "allow_replace_originals": null
+  "allow_replace_originals": null,
+  "keep_scheduled_reports": 60,
+  "library_max_file_mb": 100
 }

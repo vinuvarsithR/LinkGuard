@@ -22,7 +22,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .writeback import load_manifest, fixed_name, sha, now
+from .writeback import as_text, load_manifest, fixed_name, sha, now
 
 LOG_FIELDS = ["time", "action", "file", "original_path", "by", "status", "sha_before", "sha_after"]
 
@@ -52,7 +52,7 @@ def _log(run_dir: Path, rows: list[dict]):
         w = csv.DictWriter(f, fieldnames=LOG_FIELDS)
         if new:
             w.writeheader()
-        w.writerows(rows)
+        w.writerows({k: as_text(v) for k, v in r.items()} for r in rows)
 
 
 def _atomic_copy(src: Path, dst: Path):

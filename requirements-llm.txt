@@ -1,0 +1,5 @@
+# The small language model that words the explanations (optional). Afterwards: python -m pipeline.get_explainer
+# The extra address is the library's own; it has ready-made builds for Windows, Linux and Mac, so no compiler is needed.
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+--only-binary llama-cpp-python
+llama-cpp-python==0.3.38

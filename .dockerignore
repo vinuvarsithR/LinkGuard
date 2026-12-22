@@ -6,3 +6,5 @@ models
 settings.json
 __pycache__
 *.pyc
+*.pem
+*.key

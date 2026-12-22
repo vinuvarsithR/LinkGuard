@@ -94,6 +94,11 @@ class SnapshotStore:
 PRIVATE_SUFFIXES = (".local", ".lan", ".corp", ".internal", ".intranet", ".home", ".localdomain")
 
 
+# Links into these are often a key by themselves: whoever has the address can open the document.
+SHARED_DOCUMENTS = ("sharepoint.com", "onedrive.live.com", "1drv.ms", "docs.google.com", "drive.google.com", "dropbox.com",
+                    "box.com")
+
+
 def is_internal(url: str, extra_domains: tuple[str, ...] = ()) -> bool:
     """True for addresses that must never be sent to an outside service (e.g. archive.org)."""
     try:
@@ -111,4 +116,4 @@ def is_internal(url: str, extra_domains: tuple[str, ...] = ()) -> bool:
         pass
     if re.match(r"^(intranet|sharepoint|wiki|confluence|portal)\.", host):
         return True
-    return any(host == d or host.endswith("." + d) for d in extra_domains)
+    return any(host == d or host.endswith("." + d) for d in (*SHARED_DOCUMENTS, *extra_domains))
