@@ -26,13 +26,14 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from .extract import SUPPORTED
-from .writeback import fixed_files
+from .writeback import fixed_files, fixed_name
 
 DIGEST_VERSION = 1
 PROBLEM = ("broken", "wrong")
 GROUPS = ("ok", "broken", "wrong", "unknown")
 NEW_LINKS_KEPT = 50        # details of newly broken links kept in a digest (the count is always exact)
 FIXES_KEPT = 50
+HAND_ONLY = {"spreadsheet": "in a Google Sheet", "presentation": "in Google Slides"}   # LinkGuard can't write into these
 BACKERS = ("rules", "match", "search", "keywords", "person")     # what can stand behind a fix, counted on the home page
 
 
@@ -130,10 +131,15 @@ class View:
         for o in state.get("occurrences") or []:
             self.places[o["key"]].append(o)
             self.by_doc[o["doc_path"]].append(o)
-            key_of[(self.rel(o["doc_path"]), o["raw_url"])] = o["key"]
+            key_of[(self._local(o["doc_path"]), o["raw_url"])] = o["key"]
+        # the change log names files as they lie in the scanned folder; a connected library is shown by its own paths
+        shown = {self._local(p): d["remote_path"] for p, d in self.docs.items() if d.get("remote_path")}
+        by_hand = {self._local(p): HAND_ONLY[d["native"]] for p, d in self.docs.items() if d.get("native") in HAND_ONLY}
         logged: dict[str, list[dict]] = defaultdict(list)
         for row in state.get("changes") or []:
-            logged[key_of.get((row.get("file", ""), row.get("old_url", "")), "")].append(row)
+            file = row.get("file", "")
+            logged[key_of.get((file, row.get("old_url", "")), "")].append(
+                {**row, "file": shown.get(file, file), "status": by_hand.get(file) or row.get("status", "")})
         # what was done to each link: "fixed" once LinkGuard put the new address in somewhere, "byhand" if it could
         # not do so anywhere (an address printed as plain text). A later approval of the same link replaces the earlier
         # one, and each round logs every place once, so only the last len(places) rows count.
@@ -158,9 +164,10 @@ class View:
 
     # ---- names
     def rel(self, doc_path: str) -> str:
-        doc = self.docs.get(doc_path) or {}
-        if doc.get("remote_path"):
-            return doc["remote_path"]
+        """A document as people know it: its path inside the scanned folder or the connected library."""
+        return (self.docs.get(doc_path) or {}).get("remote_path") or self._local(doc_path)
+
+    def _local(self, doc_path: str) -> str:
         try:
             return Path(doc_path).relative_to(self.root).as_posix()
         except ValueError:
@@ -297,7 +304,7 @@ class View:
                 "open": sum(1 for k in keys if self.is_problem(k) and k not in self.done),
                 "hand": self.hand_in[self.rel(path)],
                 "fixed": sum(fixed.values()), "fixed_groups": fixed, "web_url": d.get("web_url", ""),
-                "error": "" if d.get("status") in ("ok", "", None) else str(d.get("status"))}
+                "error": "" if d.get("status") in ("ok", "", None) else str(d.get("status")), "why": d.get("why", "")}
 
     def doc_rows(self) -> list[dict]:
         rows = [self.doc_row(p) for p in self.docs]
@@ -317,7 +324,8 @@ class View:
 
     def left_by_hand(self) -> list[dict]:
         """Approved places that a person has to change, in document order. `why` is empty for plain text, the usual case."""
-        return [{**self._change(key, row), "location": row.get("location", ""),
+        opens = {d["remote_path"]: d.get("web_url", "") for d in self.docs.values() if d.get("remote_path")}
+        return [{**self._change(key, row), "location": row.get("location", ""), "web_url": opens.get(row.get("file", ""), ""),
                  "why": "" if row.get("status", "").startswith("reported") else row.get("status", "")}
                 for key, row in self.byhand]
 
@@ -364,6 +372,8 @@ def make_digest(run_id: str, state: dict, source: dict, at: str) -> dict:
     waiting = [r for r in view.fixes() if not r["state"]]
     todo = [r for r in waiting if r["group"] in PROBLEM]
     made = view.made()
+    docs = view.doc_rows()
+    unread = [r for r in docs if r["error"]]
     backed = dict.fromkeys(BACKERS, 0)
     for m in made:
         yes = [b for b in m["backing"] if b["verdict"] == "yes"]
@@ -385,7 +395,9 @@ def make_digest(run_id: str, state: dict, source: dict, at: str) -> dict:
         # still works, but the site has moved the page for good, so the address can be brought up to date
         "moved": sum(1 for r in waiting if r["group"] == "ok" and r["decision"] != "MANUAL"),
         "models": {m: model_on(view.models, m) for m in ("retriever", "verifier", "page_state")},
-        "worst": [r for r in view.doc_rows()[:8] if r["open"] or r["hand"]],
+        "worst": [r for r in docs[:8] if r["open"] or r["hand"]],
+        # documents that could not be opened, so that nobody takes them for checked
+        "unread": len(unread), "unread_docs": unread[:5],
         "made": made[:FIXES_KEPT], "made_total": len(made), "backed": backed, "since": None,
     }
 
@@ -620,7 +632,7 @@ def make_router(runs_dir: Path, uploads_dir: Path, demo_dir: Path, settings: dic
         for d in digests:
             names.setdefault(d["source"]["id"], {"id": d["source"]["id"], "name": d["source"]["name"],
                                                  "type": d["source"]["type"], "path": d["source"].get("path", "")})
-        rows = [{k: v for k, v in d.items() if k not in ("made", "worst")} for d in digests
+        rows = [{k: v for k, v in d.items() if k not in ("made", "worst", "unread_docs")} for d in digests
                 if not library or d["source"]["id"] == library]
         return {**page(rows, offset, limit), "libraries": list(names.values()), "running": running()}
 
@@ -675,11 +687,14 @@ def make_router(runs_dir: Path, uploads_dir: Path, demo_dir: Path, settings: dic
         return {**page(rows, offset, limit), "counts": counts}
 
     @api.get("/api/scan/{run_id}/documents")
-    def documents(run_id: str, q: str = "", offset: int = 0, limit: int = 100):
+    def documents(run_id: str, show: str = "", q: str = "", offset: int = 0, limit: int = 100):
+        """show: fix (something is left to do in it) | unread (could not be opened). q: part of the path or title."""
         rows = view_of(run_id).doc_rows()
         if q.strip():
             rows = [r for r in rows if q.strip().lower() in r["doc"].lower() or q.strip().lower() in r["title"].lower()]
-        return page(rows, offset, limit)
+        parts = {"fix": [r for r in rows if r["open"] or r["hand"]], "unread": [r for r in rows if r["error"]]}
+        return {**page(parts.get(show, rows), offset, limit),
+                "counts": {"all": len(rows), **{k: len(v) for k, v in parts.items()}}}
 
     @api.get("/api/scan/{run_id}/changes")
     def changes(run_id: str, limit: int = 200):
@@ -690,8 +705,10 @@ def make_router(runs_dir: Path, uploads_dir: Path, demo_dir: Path, settings: dic
     @api.get("/api/scan/{run_id}/copies.zip")
     def copies(run_id: str):
         """All corrected copies in one file, with their folders."""
-        run = get_run(run_id)
-        names = fixed_files(run.dir)
+        run, view = get_run(run_id), view_of(run_id)
+        # Google's own formats are fixed in place; their copy here is only a plain version made for scanning
+        google = {fixed_name(Path(view._local(p))).as_posix() for p, d in view.docs.items() if d.get("native")}
+        names = [n for n in fixed_files(run.dir) if n not in google]
         if not names:
             raise HTTPException(404, "There are no corrected copies yet")
         fd, tmp = tempfile.mkstemp(suffix=".zip")

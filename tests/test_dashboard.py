@@ -234,6 +234,42 @@ def test_the_sentence_stops_before_the_next_link(disk):
     assert (q["before"], q["match"], q["after"]) == ("Read the ", "leave policy", " first.")
 
 
+# ---------------------------------------------------------------- connected libraries and unreadable documents
+
+def test_a_connected_library_is_shown_by_its_own_paths(disk):
+    """The local copy of a library has other file names. Fixes must still be matched to their links and documents."""
+    url, new = "http://x/certain", "http://x/new"
+    where = [("item1/Leave policy.docx", "leave policy", True), ("item2/Budget.html", "leave policy", True)]
+    state = scan(disk.docs, {url: ("broken", where, [offer(new, "AUTO")])}, changes=[
+        change("item1/Leave policy.docx", url, new), change("item2/Budget.html", url, new)])
+    state["source"] = {"type": "sharepoint", "name": "HR site", "connection_id": 2}
+    for doc, more in zip(state["documents"], ({"remote_path": "HR/Leave: policy.docx", "web_url": "https://s/1"},
+                                              {"remote_path": "HR/Budget", "web_url": "https://s/2", "native": "spreadsheet"})):
+        doc.update(more)
+    view = View(state)
+    assert [(m["doc"], m["docs"]) for m in view.made()] == [("HR/Leave: policy.docx", 1)]
+    assert [(h["doc"], h["why"], h["web_url"]) for h in view.left_by_hand()] == [("HR/Budget", "in a Google Sheet", "https://s/2")]
+    assert {r["doc"]: (r["fixed"], r["hand"]) for r in view.doc_rows()} == {"HR/Leave: policy.docx": (1, 0), "HR/Budget": (0, 1)}
+    source = dashboard.describe_source(state, disk.demo, disk.uploads)
+    assert (source["type"], source["name"], source["path"]) == ("sharepoint", "HR site", "")
+
+
+def test_documents_that_were_not_read_are_listed(disk):
+    run = "20261220-080000-aaaa"
+    state = scan(disk.docs, MIXED)
+    state["documents"] += [{"path": str(disk.docs / "old.doc.pdf"), "name": "old.doc.pdf", "status": "encrypted"},
+                           {"path": str(disk.docs / "film.pptx"), "name": "film.pptx", "status": "skipped",
+                            "why": "it is larger than 100 MB"}]
+    save(disk.runs, run, state)
+    api = disk.api()
+    d = api.get(f"/api/scan/{run}").json()
+    assert d["unread"] == 2 and {(r["doc"], r["error"], r["why"]) for r in d["unread_docs"]} == {
+        ("old.doc.pdf", "encrypted", ""), ("film.pptx", "skipped", "it is larger than 100 MB")}
+    r = api.get(f"/api/scan/{run}/documents?show=unread").json()
+    assert r["counts"] == {"all": 3, "fix": 1, "unread": 2} and r["total"] == 2
+    assert [x["doc"] for x in api.get(f"/api/scan/{run}/documents?show=fix").json()["rows"]] == ["a.docx"]
+
+
 # ---------------------------------------------------------------- the API
 
 def test_pages_of_one_scan(disk):

@@ -5,7 +5,7 @@ import { HealthLine, LiveLine, Glyph, MiniLine, states, EACH } from '../line.js'
 import { Top } from '../main.js';
 import { Review } from './review.js';
 import { Links } from './links.js';
-import { Documents, DocRows } from './documents.js';
+import { Documents, DocRows, Unread } from './documents.js';
 import { Files } from './files.js';
 import { Ledger } from './ledger.js';
 import { short } from '../says.js';
@@ -38,14 +38,15 @@ export function Tabs({ scan, at }) {
 /* ---------------------------------------------------------------- the result, said in a sentence */
 
 export function statement(d) {
-  const docs = many(d.documents, 'document'), unk = d.groups.unknown;
+  const docs = many(d.documents - d.unread, 'document'), unk = d.groups.unknown;
+  const missed = d.unread ? ` ${cap(wmany(d.unread, 'document'))} could not be read.` : '';
   if (d.error) return { h: 'The scan stopped early.', p: d.error, bad: true };
   if (!d.documents) return { h: 'No documents here.', p: 'LinkGuard reads PDF, Word, PowerPoint, Excel, HTML and Markdown files. None were found in this folder or the folders inside it.', none: true };
-  if (!d.unique) return { h: 'No links to check.', p: `${cap(docs)} read, and none of them has a link in it.`, none: true };
+  if (!d.unique) return { h: 'No links to check.', p: d.unread === d.documents ? `${cap(wmany(d.unread, 'document'))} found, but ${d.unread === 1 ? 'it' : 'none'} could${d.unread === 1 ? ' not' : ''} be read.` : `${cap(docs)} read, and ${d.documents - d.unread === 1 ? 'it has no link in it' : 'none of them has a link in it'}.${missed}`, none: true };
   const h = headline(d);
-  if (d.open) return { h, bad: true, p: d.fixed || d.hand ? sofar(d) : `Found in ${docs}, scanned ${when(d.at)}.` };
+  if (d.open) return { h, bad: true, p: d.fixed || d.hand ? sofar(d) : `Found in ${docs}, scanned ${when(d.at)}.${missed}` };
   if (d.problems) return { h, p: d.fixed ? `The corrected copies are ready.${d.hand ? ` ${sofar({ hand: d.hand })}` : ''} Your own files stay as they are until you say so.` : 'These addresses are printed as plain text, which LinkGuard does not rewrite. The list shows each place and its new address.' };
-  return { h, p: `${cap(docs)} checked.${unk ? ` ${cap(wmany(unk, 'link'))} can’t be checked automatically, usually because the page needs a login.` : ''}` };
+  return { h, p: `${cap(docs)} checked.${missed}${unk ? ` ${cap(wmany(unk, 'link'))} can’t be checked automatically, usually because the page needs a login.` : ''}` };
 }
 /** The big sentence, for one scan or for several added up. */
 export function headline(d) {
@@ -103,6 +104,7 @@ function Result({ scan, watched }) {
       ${scan.since ? html`<section class="block"><${Changed} since=${scan.since} id=${scan.id}/></section>` : null}
       ${scan.offline ? html`<section class="block"><div class="note"><${Glyph} kind="unknown"/><p>${cap(wmany(scan.offline, 'link'))} could not be checked because the internet connection dropped. ${scan.offline === 1 ? 'It was' : 'They were'} not marked as broken. Scan again to check ${scan.offline === 1 ? 'it' : 'them'}.</p></div></section>` : null}
       ${scan.worst.length ? html`<section class="block"><div class="block-head"><h2>${scan.documents === 1 ? 'The document' : 'Documents to look at first'}</h2>${scan.documents > scan.worst.length ? html`<a class="quiet" href=${base + '/documents'}>All ${num(scan.documents)} documents</a>` : null}</div><${DocRows} rows=${scan.worst} id=${scan.id}/></section>` : null}
+      ${scan.unread ? html`<section class="block"><div class="block-head"><h2>${many(scan.unread, 'document')} not read</h2>${scan.unread > scan.unread_docs.length ? html`<a class="quiet" href=${base + '/documents?show=unread'}>All ${num(scan.unread)}</a>` : null}</div><${Unread} rows=${scan.unread_docs}/></section>` : null}
       ${made.data && made.data.made.total ? html`<section class="block"><div class="block-head"><h2>Fixes made</h2>${made.data.made.total > 6 ? html`<a class="quiet" href=${base + '/files'}>All ${num(made.data.made.total)}</a>` : null}</div><${Ledger} rows=${made.data.made.rows} models=${scan.models}/></section>` : null}
       <section class="block facts"><h2>About this scan</h2><${Facts} scan=${scan}/></section></div>`;
 }
@@ -110,7 +112,7 @@ function Result({ scan, watched }) {
 function Facts({ scan }) {
   const s = useSession(), m = scan.models;
   const rows = [['Scanned', cap(when(scan.at)) + (scan.started_by && scan.started_by.name ? `, by ${scan.started_by.kind === 'schedule' ? `the schedule “${scan.started_by.name}”` : scan.started_by.name}` : '')],
-    ['Folder', scan.source.path || scan.source.name], ['Read', `${many(scan.documents, 'document')} with ${many(scan.links, 'link')}, ${num(scan.unique)} different`], scan.seconds != null ? ['Took', took(scan.seconds)] : null,
+    [scan.source.connection_id ? 'Library' : 'Folder', scan.source.path || scan.source.name], ['Read', `${many(scan.documents - scan.unread, 'document')} with ${many(scan.links, 'link')}, ${num(scan.unique)} different`], scan.seconds != null ? ['Took', took(scan.seconds)] : null,
     ['Checked by', m.verifier && m.retriever ? 'The rules, the match model and the search model' : m.verifier ? 'The rules and the match model' : m.retriever ? 'The rules and the search model' : 'The rules only. The trained models were not running.'],
     ['Sent outside', scan.source.type === 'demo' ? 'Nothing. The sample website is part of LinkGuard.' : scan.private ? 'Nothing. This was a private scan.' : 'Only the addresses of public pages, to open them and to look for saved copies on archive.org'],
     scan.reports.length ? ['Reports', html`<span class="reports">${scan.reports.map(r => html`<a href=${withKey(`/api/download/${scan.id}/${r}`)} download>${REPORT[r]}</a>`)}</span>`] : null].filter(Boolean);
@@ -177,7 +179,7 @@ function Live({ id, source, onDone }) {
   const checking = v.unique > 0 && v.done < v.unique, bad = (v.counts.broken || 0) + (v.counts.wrong || 0);
   const looking = !checking && v.unique > 0 && v.stage !== 'end' && v.toFix > 0;
   const h = v.stage === 'sync' ? 'Fetching the documents.' : !v.unique ? 'Reading the documents.' : checking ? `Checking ${many(v.unique, 'link')}.` : v.stage === 'end' ? 'Done.' : 'Looking for replacements.';
-  const p = v.stage === 'sync' ? (v.sync ? `${num(v.sync.done)} of ${num(v.sync.total)} files from ${source.name}` : `From ${source.name}`)
+  const p = v.stage === 'sync' ? (v.sync && v.sync.total ? `${num(v.sync.done)} of ${num(v.sync.total)} files from ${source.name}` : `Looking at what changed in ${source.name}`)
     : !v.unique ? (v.docs ? `${many(v.docs, 'document')} so far${v.links ? `, ${many(v.links, 'link')}` : ''}` : source.path || source.name)
     : checking ? `${num(v.done)} of ${num(v.unique)} opened${bad ? `, ${num(bad)} with a problem so far` : ''}.` : looking ? `${num(v.fixed)} of ${num(v.toFix)} looked up. Each one is compared with a saved copy of the original page.` : `${many(v.docs, 'document')}, ${many(v.unique, 'link')}.`;
   useEffect(() => { document.title = (checking ? `${Math.round(v.done / v.unique * 100)}% ` : '') + h.replace(/\.$/, '') + ' – LinkGuard'; }, [h, v.done]);

@@ -16,9 +16,10 @@ export function Door({ invite, done }) {
 export function useForm(first, send) {
   const [v, setV] = useState(first), [error, setError] = useState(null), [busy, setBusy] = useState(false);
   const set = k => x => { setV(o => ({ ...o, [k]: x })); setError(null); };
-  const submit = async e => { if (e) e.preventDefault(); setBusy(true); setError(null); try { await send(v); } catch (err) { setError(err); } setBusy(false); };
+  const submit = async e => { if (e) e.preventDefault(); setBusy(true); setError(null); try { await send(v); } catch (err) { fail(err); } setBusy(false); };
+  const fail = err => { setError(err); if (err.field) setTimeout(() => { const box = document.querySelector('.wrong-field .box'); if (box) box.focus(); }, 40); };
   const at = k => error && error.field === k ? error.message : '';
-  return { v, set, setV, submit, busy, at, error, rest: error && !(error.field in v) ? error.message : '' };
+  return { v, set, setV, submit, busy, at, error, fail, rest: error && !(error.field in v) ? error.message : '' };
 }
 
 function SignIn({ done, mail, lost }) {

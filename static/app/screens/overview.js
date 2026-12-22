@@ -67,5 +67,5 @@ function Backers({ backed, total }) {
   const rows = Object.entries(WHO).filter(([k]) => k === 'rules' || backed[k]);
   if (rows.length < 2 && backed.rules === total) return null;
   const most = Math.max(...rows.map(([k]) => backed[k]), 1);
-  return html`<dl class="backed-by">${rows.map(([k, name]) => html`<div><dt>${name}</dt><dd><svg width="100%" height="10" aria-hidden="true"><line x1="5" y1="5" x2=${`calc(${Math.max(1.5, backed[k] / most * 100)}% - 5px)`} y2="5" class="k-ok" stroke-width="10" stroke-linecap="round" style=${`--v:${backed[k] / most}`}/></svg></dd><dd><b>${num(backed[k])}</b> of ${num(total)}</dd></div>`)}</dl>`;
+  return html`<dl class="backed-by">${rows.map(([k, name]) => html`<div><dt>${name}</dt><dd>${backed[k] ? html`<svg width="100%" height="10" aria-hidden="true"><line x1="5" y1="5" x2=${`calc(${Math.max(1.5, backed[k] / most * 100)}% - 5px)`} y2="5" class="k-ok" stroke-width="10" stroke-linecap="round"/></svg>` : null}</dd><dd><b>${num(backed[k])}</b> of ${num(total)}</dd></div>`)}</dl>`;
 }
