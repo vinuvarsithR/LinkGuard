@@ -3,7 +3,7 @@
 #   docker run --name linkguard -p 8000:8000 -v /path/to/docs:/docs:ro \
 #              -v linkguard-data:/app/workspace -v $PWD/models:/app/models:ro linkguard
 #   docker logs linkguard          shows the setup code for the first admin account
-# Then scan the folder /docs. TEAM.md, "Docker", has the version with https and settings.json.
+# Then open http://localhost:8000 and type /docs as the folder to scan. TEAM.md, "Docker", has the version with https.
 FROM python:3.12-slim
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LINKGUARD_HOST=0.0.0.0 LINKGUARD_PORT=8000
