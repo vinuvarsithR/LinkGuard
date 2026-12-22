@@ -2,11 +2,15 @@
 
   python -m pipeline.cli scan  FOLDER [--out runs] [--private] [--fail-on broken]
   python -m pipeline.cli apply RUN_DIR [--review RUN_DIR/link_report.xlsx] [--auto-only] [--reviewer NAME]
+  python -m pipeline.cli replace RUN_DIR [--list] [--file REL]...
+  python -m pipeline.cli undo RUN_DIR [--file REL]... [--force]
   python -m pipeline.cli stats
 
 `scan` writes results.json, link_report.xlsx (with a Review sheet) and prints a summary.
 A reviewer fills the Review sheet's "Approve (Y/N)" and "Override URL" columns in Excel, then
 `apply` writes fixed copies of every affected file and appends to change_log.csv.
+`replace` puts those fixed copies into the original files (only files unchanged since the scan; atomic swap);
+`undo` puts the originals back. Both are logged in replace_log.csv.
 Exit code of `scan`: 0 = nothing at the --fail-on level, 2 = problems found, 1 = error.
 """
 from __future__ import annotations
@@ -141,6 +145,28 @@ def cmd_stats(a) -> int:
     return 0
 
 
+def cmd_replace(a) -> int:
+    from .runner import Run
+    run = Run.load(Path(a.run_dir))
+    if a.list:
+        for r in run.originals():
+            print(f"{r['status']:<14} {r['file']}  ({r['changes']} changes)")
+        return 0
+    res = run.replace_originals(a.file or None, a.reviewer)
+    for r in res:
+        print(f"{r['status']}: {r['file']}")
+    return 0 if all(r["status"] in ("replaced", "updated", "already replaced") for r in res) else 1
+
+
+def cmd_undo(a) -> int:
+    from .runner import Run
+    run = Run.load(Path(a.run_dir))
+    res = run.undo(a.file or None, a.reviewer, a.force)
+    for r in res:
+        print(f"{r['status']}: {r['file']}")
+    return 0 if all(r["status"] == "restored" for r in res) else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="linkguard", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default=str(DEFAULT_DB), help="LinkGuard database (cache + history)")
@@ -165,6 +191,20 @@ def main(argv=None) -> int:
     sc.add_argument("--json", action="store_true")
     sc.add_argument("--quiet", action="store_true")
     sc.set_defaults(fn=cmd_scan)
+
+    rp = sub.add_parser("replace", help="put the fixed copies into the original files (undo possible)")
+    rp.add_argument("run_dir")
+    rp.add_argument("--file", action="append", help="only this file, as --list shows it (repeatable)")
+    rp.add_argument("--list", action="store_true", help="show what can be replaced, change nothing")
+    rp.add_argument("--reviewer", default=os.environ.get("USERNAME") or os.environ.get("USER") or "reviewer")
+    rp.set_defaults(fn=cmd_replace)
+
+    ud = sub.add_parser("undo", help="put the original files back")
+    ud.add_argument("run_dir")
+    ud.add_argument("--file", action="append")
+    ud.add_argument("--force", action="store_true", help="restore even if the file was edited after replacing")
+    ud.add_argument("--reviewer", default=os.environ.get("USERNAME") or os.environ.get("USER") or "reviewer")
+    ud.set_defaults(fn=cmd_undo)
 
     apl = sub.add_parser("apply", help="write approved fixes from a scan")
     apl.add_argument("run_dir")

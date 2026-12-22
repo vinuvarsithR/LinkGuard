@@ -58,6 +58,9 @@ python -m pipeline.seed_snapshots https://intranet.example.com/ --max-pages 2000
 python -m pipeline.cli scan "D:\Shared\Policies" --private            # writes results.json + link_report.xlsx
 python -m pipeline.cli apply workspace\runs\<run id>                   # applies rows marked Y in the Review sheet
 python -m pipeline.cli apply workspace\runs\<run id> --auto-only       # applies only AUTO decisions
+python -m pipeline.cli replace workspace\runs\<run id> --list          # what can go into the real files
+python -m pipeline.cli replace workspace\runs\<run id>                 # put the fixes into the originals
+python -m pipeline.cli undo workspace\runs\<run id>                    # put the originals back
 python -m pipeline.cli stats                                           # what the scan memory holds
 ```
 The reviewer workflow without the browser: `scan` → open `link_report.xlsx`, sheet **Review**, put `Y` in
@@ -69,9 +72,40 @@ Measured on Claude's Linux test machine (4 cores), 2,000 synthetic files (half .
 300 unique, all on the local demo site (`--private --no-models`): first scan 25.6 s, repeat scan 3.2 s
 (62.6 s and 38.5 s before fixing a slow loop in the Excel report, a bug that was also in the original code).
 
+## Fixed copies, and putting fixes into the real files
+`apply` never touches your files. It writes fixed copies to `workspace/runs/<run id>/fixed/`, keeping each file's
+folder (so `hr/policy.md` and `it/policy.md` stay separate), and an untouched copy of every original to `backup/`.
+Approving more fixes later in the same scan adds to the earlier ones; the fixed copy is always rebuilt from the
+original with every approval so far.
+
+`replace` (or `POST /api/originals/<run id>/replace`) then puts the fixed copies into the original files:
+- only files that have not changed since the scan (checked by SHA-256); an edited file is skipped, never overwritten;
+- in one atomic rename, so a crash leaves the old file or the new one, never half of each;
+- every action is logged in `replace_log.csv`, and `undo` puts the original back. Undo refuses if someone edited the
+  file after LinkGuard changed it, unless `--force` (their version is then saved to `undo_saved/` first).
+
+## Scanning safely
+- **No internet is not a dead link.** Before calling a site dead (no DNS, no connection, timeout) LinkGuard checks
+  that its own connection works. If it does not, it waits up to `offline_wait_seconds` (60) for it to come back, then
+  marks the link "Not checked: no internet" instead of broken. Such results, and DNS failures, timeouts and
+  connection errors, are never reused by the next scan.
+- **Linked PDFs and Word files** are downloaded whole (up to 25 MB) and their text is read, so they can be compared
+  with the original like any page. Images and archives are only checked for a working status.
+- **Pages built with JavaScript** look empty to a plain download. When one is met, LinkGuard opens it in headless
+  Chromium and reads what a person would see. This needs `pip install playwright` and a browser
+  (`python -m playwright install chromium`, or set `browser_path` to an installed Chrome). Without a browser such
+  pages are reported as "can't verify" rather than judged on an empty page. `render_js: false` turns this off.
+- **Private addresses on a shared server.** When the server listens on a non-local address, links to loopback,
+  private, link-local and cloud-metadata addresses are not fetched (a document link must not make the server open
+  `http://10.0.0.5/admin`). The address is checked after DNS and the connection goes to the address that was checked,
+  for the page and for every redirect and every request a rendered page makes. List intranet names that should still
+  be checked in `allow_private_hosts` (or `internal_domains`) and ranges in `allow_private_cidrs`.
+  `block_private_addresses: true` turns it on for a laptop too; the command line has `--block-private`.
+
 ## Running it for a team (server / Docker)
 `settings.json` (copy `settings.example.json`) can set `host`, `port`, `api_key`, `allowed_roots` (folders a scan may
-read), `check_workers` and `max_age_hours`. The server refuses to listen on anything but localhost without an
+read), `check_workers`, `max_age_hours`, and the safety settings above. On a shared server, putting fixes into the
+original files must be switched on with `allow_replace_originals: true` and needs `allowed_roots`. The server refuses to listen on anything but localhost without an
 `api_key`; the browser UI asks for the key once. Docker: see the comment at the top of `Dockerfile`.
 Past scans are kept on disk and listed at `/api/runs` after a restart.
 Security rule: cloud metadata addresses (169.254.169.254 etc.) are never fetched, even after a redirect.
@@ -113,6 +147,9 @@ Tests (no internet, no models needed): `python -m pytest -q`
 - Plain-text URLs in PDF, Word, PowerPoint and Excel are reported, not rewritten (rewriting printed text breaks the
   layout). In Markdown every URL is rewritten, since the file is plain text.
 - Old binary formats (.doc, .ppt, .xls) are not read; convert them first.
-- A replacement is only offered when there is a saved copy of the original to compare with.
+- A replacement is only verified when there is a saved copy of the original to compare with; strong leads without
+  one are offered as unverified suggestions for a person to check.
+- Behind an outbound proxy (HTTPS_PROXY) only the address name is checked against the private-address rule; the
+  proxy itself should refuse private addresses.
 - The training sites are public stand-ins for a company intranet; results on a real intranet may differ.
 - Page-state training labels come from the rules (weak labels), so the model is only judged on human labels.

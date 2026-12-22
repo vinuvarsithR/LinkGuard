@@ -256,6 +256,25 @@ class Run:
         self.save()
         return log
 
+    # ------------------------------------------------------------ put fixes into the originals (with undo)
+    def originals(self) -> list[dict]:
+        from .replace import overview
+        return overview(self.dir)
+
+    def replace_originals(self, files: list[str] | None = None, by: str = "reviewer") -> list[dict]:
+        from .replace import replace_originals
+        out = replace_originals(self.dir, files, by)
+        for row in out:
+            self.emit("replaced", row)
+        return out
+
+    def undo(self, files: list[str] | None = None, by: str = "reviewer", force: bool = False) -> list[dict]:
+        from .replace import undo
+        out = undo(self.dir, files, by, force)
+        for row in out:
+            self.emit("undone", row)
+        return out
+
     @classmethod
     def load(cls, run_dir: Path) -> "Run":
         """Re-open a finished scan from its results.json (after a restart, or for the command line)."""

@@ -1,11 +1,21 @@
 {
   "private": false,
-  "internal_domains": ["corp.example.com", "intranet.example.com"],
+  "internal_domains": [
+    "corp.example.com",
+    "intranet.example.com"
+  ],
   "use_models": true,
   "host": "127.0.0.1",
   "port": 8000,
   "api_key": "",
   "allowed_roots": [],
   "check_workers": 16,
-  "max_age_hours": 24
+  "max_age_hours": 24,
+  "block_private_addresses": "auto",
+  "allow_private_hosts": [],
+  "allow_private_cidrs": [],
+  "render_js": "auto",
+  "browser_path": "",
+  "offline_wait_seconds": 60,
+  "allow_replace_originals": null
 }

@@ -222,3 +222,130 @@ def test_guard_pins_the_checked_address(monkeypatch):
     g = AddressGuard()
     with pytest.raises(BlockedAddress):
         g.resolve_checked("rebind.example", 80)
+
+
+# ---------------------------------------------------------------- replace the originals, and undo
+
+def _applied_run(tmp_path):
+    root = tmp_path / "docs"
+    (root / "hr").mkdir(parents=True)
+    (root / "it").mkdir()
+    hr, it = root / "hr" / "policy.md", root / "it" / "policy.md"
+    hr.write_text(f"HR [x]({A})\n", encoding="utf-8")
+    it.write_text(f"IT [x]({A})\n", encoding="utf-8")
+    run = tmp_path / "run"
+    apply_changes(run, [_item(hr, A, "https://new/hr"), _item(it, A, "https://new/it")], root=root)
+    return run, hr, it
+
+
+def test_replace_and_undo(tmp_path):
+    from pipeline.replace import overview, replace_originals, undo
+    run, hr, it = _applied_run(tmp_path)
+    assert {r["file"]: r["status"] for r in overview(run)} == {"hr/policy.md": "ready", "it/policy.md": "ready"}
+    res = replace_originals(run, by="Asha")
+    assert [r["status"] for r in res] == ["replaced", "replaced"]
+    assert "https://new/hr" in hr.read_text() and "https://new/it" in it.read_text()
+    assert not list(hr.parent.glob(".~linkguard-*"))                       # no temp files left behind
+    assert {r["status"] for r in overview(run)} == {"replaced"}
+    assert replace_originals(run, ["hr/policy.md"])[0]["status"] == "already replaced"
+    res = undo(run, ["hr/policy.md"], by="Asha")
+    assert res[0]["status"] == "restored" and hr.read_text() == f"HR [x]({A})\n"
+    assert "https://new/it" in it.read_text()                               # the other file is still fixed
+    log = (run / "replace_log.csv").read_text()
+    assert log.count("replace,") == 2 and log.count("undo,") == 1
+
+
+def test_replace_skips_a_file_edited_after_the_scan(tmp_path):
+    from pipeline.replace import overview, replace_originals
+    run, hr, it = _applied_run(tmp_path)
+    hr.write_text(f"HR [x]({A})\nA new paragraph someone added.\n", encoding="utf-8")
+    assert {r["file"]: r["status"] for r in overview(run)}["hr/policy.md"] == "changed"
+    res = {r["file"]: r["status"] for r in replace_originals(run)}
+    assert "it/policy.md" in res and res["it/policy.md"] == "replaced"
+    assert "hr/policy.md" not in res                                        # "all ready" leaves it alone
+    res = replace_originals(run, ["hr/policy.md"])
+    assert res[0]["status"].startswith("skipped: the original was edited")
+    assert "A new paragraph" in hr.read_text()                              # their edit is kept
+
+
+def test_undo_refuses_to_overwrite_later_edits_unless_forced(tmp_path):
+    from pipeline.replace import replace_originals, undo
+    run, hr, it = _applied_run(tmp_path)
+    replace_originals(run)
+    hr.write_text(hr.read_text() + "Edited after the fix.\n", encoding="utf-8")
+    assert undo(run, ["hr/policy.md"])[0]["status"].startswith("skipped: the file was edited")
+    assert undo(run, ["hr/policy.md"], force=True)[0]["status"] == "restored"
+    assert hr.read_text() == f"HR [x]({A})\n"
+    saved = list((run / "undo_saved" / "hr").glob("policy.md.*"))
+    assert saved and "Edited after the fix." in saved[0].read_text()        # their version was kept
+
+
+def test_new_approvals_after_replacing_can_be_pushed_again(tmp_path):
+    from pipeline.replace import overview, replace_originals
+    root = tmp_path / "docs"
+    root.mkdir()
+    doc = root / "guide.md"
+    doc.write_text(f"[a]({A}) and [b]({B})\n", encoding="utf-8")
+    run = tmp_path / "run"
+    apply_changes(run, [_item(doc, A, "https://new/a")], root=root)
+    replace_originals(run)
+    apply_changes(run, [_item(doc, B, "https://new/b")], root=root)
+    assert overview(run)[0]["status"] == "update"
+    assert replace_originals(run)[0]["status"] == "updated"
+    out = doc.read_text()
+    assert "https://new/a" in out and "https://new/b" in out
+
+
+def test_replace_api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server
+    from pipeline.runner import Run
+    run_dir, hr, it = _applied_run(tmp_path)
+    (run_dir / "results.json").write_text('{"folder": "%s", "changes": []}' % str(tmp_path / "docs").replace("\\", "/"))
+    monkeypatch.setitem(server.SETTINGS, "api_key", "")
+    monkeypatch.setattr(server, "RUNS", tmp_path)
+    server.runs.pop("run", None)
+    c = TestClient(server.app)
+    assert [f["status"] for f in c.get("/api/originals/run").json()["files"]] == ["ready", "ready"]
+    r = c.post("/api/originals/run/replace", json={"files": ["it/policy.md"], "reviewer": "Asha"}).json()
+    assert r["results"][0]["status"] == "replaced" and "https://new/it" in it.read_text()
+    r = c.post("/api/originals/run/undo", json={"reviewer": "Asha"}).json()
+    assert r["results"][0]["status"] == "restored" and A in it.read_text()
+    assert c.get("/api/download/run/hr/policy.fixed.md").status_code == 200
+    assert c.get("/api/download/run/backup/hr/policy.md").status_code == 404     # backups are not served
+    assert c.get("/api/download/run/../../etc/passwd").status_code == 404
+
+
+@pytest.mark.skipif(not __import__("os").environ.get("LINKGUARD_BROWSER"), reason="set LINKGUARD_BROWSER to a Chromium")
+def test_real_browser_reads_a_javascript_page(tmp_path):
+    """Optional: opens a local JavaScript-only page in real headless Chromium."""
+    import http.server
+    import threading
+    from pipeline.render import Renderer, available
+    if not available():
+        pytest.skip("playwright not installed")
+    page = (b"<html><head><title>App</title></head><body><div id='root'></div><script>"
+            b"document.title='Install guide';document.getElementById('root').innerText="
+            b"'Step one: download the installer. '.repeat(30);</script></body></html>")
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("content-type", "text/html")
+            self.end_headers()
+            self.wfile.write(page)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    r = Renderer()
+    try:
+        out = r.render(f"http://127.0.0.1:{srv.server_port}/docs/install")
+        assert out.ok, out.error
+        assert out.title == "Install guide" and "download the installer" in out.text
+        r.guard = AddressGuard()                       # a shared server never lets the browser open 127.0.0.1
+        assert not r.render(f"http://127.0.0.1:{srv.server_port}/docs/install").ok
+    finally:
+        r.close()
+        srv.shutdown()

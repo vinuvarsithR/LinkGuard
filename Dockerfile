@@ -8,6 +8,11 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LINKGUARD_HOST=0.0.0.0 LINKGUARD_PORT=8000
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# Optional: a headless browser for pages built with JavaScript (adds ~400 MB). Build with --build-arg BROWSER=1
+ARG BROWSER=0
+RUN if [ "$BROWSER" = "1" ]; then pip install --no-cache-dir playwright && \
+        PLAYWRIGHT_BROWSERS_PATH=/opt/pw python -m playwright install --with-deps chromium; fi
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw
 COPY . .
 RUN useradd -m linkguard && mkdir -p workspace && chown -R linkguard /app
 USER linkguard

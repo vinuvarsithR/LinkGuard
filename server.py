@@ -249,6 +249,46 @@ async def apply(run_id: str, req: Request):
     return {"changes": log, "files": fixed_files(run.dir)}
 
 
+def _replace_allowed(run: Run):
+    """Changing the real files is on by default on a laptop. On a shared server it must be switched on with
+    "allow_replace_originals": true, and the scanned folder must be inside allowed_roots."""
+    allowed = SETTINGS.get("allow_replace_originals")
+    if allowed is None:
+        allowed = not SHARED
+    if not allowed:
+        raise HTTPException(403, "Replacing original files is switched off (allow_replace_originals in settings.json)")
+    if SHARED and not SETTINGS.get("allowed_roots"):
+        raise HTTPException(403, "On a shared server, set allowed_roots before replacing original files")
+    if not folder_allowed(Path(run.state.get("folder", ""))):
+        raise HTTPException(403, "This scan's folder is outside the allowed_roots in settings.json")
+
+
+@app.get("/api/originals/{run_id}")
+def originals(run_id: str):
+    """Documents with approved fixes and what can be done with each: ready / replaced / update / changed / missing."""
+    return {"files": get_run(run_id).originals()}
+
+
+@app.post("/api/originals/{run_id}/replace")
+async def replace_originals(run_id: str, req: Request):
+    """Body: {"files": ["hr/policy.md", ...] (optional, default all ready), "reviewer": "name"}"""
+    run = get_run(run_id)
+    _replace_allowed(run)
+    body = await req.json()
+    res = run.replace_originals(body.get("files"), body.get("reviewer") or "reviewer")
+    return {"results": res, "files": run.originals()}
+
+
+@app.post("/api/originals/{run_id}/undo")
+async def undo_originals(run_id: str, req: Request):
+    """Body: {"files": [...] (optional, default all replaced), "reviewer": "name", "force": false}"""
+    run = get_run(run_id)
+    _replace_allowed(run)
+    body = await req.json()
+    res = run.undo(body.get("files"), body.get("reviewer") or "reviewer", bool(body.get("force")))
+    return {"results": res, "files": run.originals()}
+
+
 @app.get("/api/download/{run_id}/{name:path}")
 def download(run_id: str, name: str):
     """A report in the run folder (link_report.xlsx, change_log.csv, ...) by bare name, or a fixed copy by its
