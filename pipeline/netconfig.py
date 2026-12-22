@@ -40,7 +40,11 @@ def make_guard(settings: dict, shared: bool) -> AddressGuard | None:
     if not _flag(settings.get("block_private_addresses"), shared):
         return None
     hosts = list(settings.get("allow_private_hosts") or []) + list(settings.get("internal_domains") or [])
-    return AddressGuard(allow_hosts=hosts, allow_cidrs=settings.get("allow_private_cidrs") or [])
+    from .check import share_host
+    shares = [share_host(r.replace("\\", "/") if r.startswith("\\\\") else r)
+              for r in settings.get("allowed_roots") or []]
+    return AddressGuard(allow_hosts=hosts, allow_cidrs=settings.get("allow_private_cidrs") or [],
+                        share_hosts=[h for h in shares if h])
 
 
 def get_renderer(settings: dict, guard: AddressGuard | None):

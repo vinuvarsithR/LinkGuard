@@ -537,6 +537,12 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     if ltype in ("mailto", "internal", "other"):
         return res("NOT_CHECKED", f"{ltype} link: recorded, not fetched", "n/a")
     if ltype == "local_file":
+        host = share_host(url)
+        if host and ck.guard is not None and not ck.guard.share_allowed(host):
+            # looking at \\server\share makes Windows sign in to that server with LinkGuard's own account,
+            # which an uploaded document could use to collect its password hash
+            return res("BLOCKED", f"network share on {host}: not opened on a shared server "
+                                  "(add it to allowed_roots or allow_private_hosts)", "unknown")
         target = local_target(url, doc_dir)
         p = unquote(url.replace("file:///", "").replace("file://", ""))
         if target.exists():
@@ -660,12 +666,30 @@ def classify(ck: Checker, key: str, url: str, ltype: str, doc_dir: str = "", doc
     return res("OK", "opens normally, no warning signs", "high", f, probe=probe_info)
 
 
+def share_host(url: str) -> str:
+    """The server name of a Windows network-share link (\\\\server\\share\\x.docx, //server/share/x,
+    file://server/share/x), or "" for an ordinary local path."""
+    u = url.strip()
+    low = u.lower()
+    if low.startswith("file:"):
+        rest = u[5:]
+        if rest.startswith("////"):
+            rest = rest[2:]
+        if rest.startswith("//") and not rest.startswith("///"):
+            host = re.split(r"[/\\]", rest[2:], maxsplit=1)[0]
+            return "" if host.lower() in ("", "localhost") else host
+        return ""
+    if u.startswith(("\\\\", "//")):
+        return re.split(r"[/\\]", u.lstrip("\\/"), maxsplit=1)[0]
+    return ""
+
+
 def local_target(url: str, doc_dir: str) -> Path:
     """The file a relative or file: link points at, from the document's folder. "setup.md#install" and
     "form.pdf?v=2" point at setup.md and form.pdf (unless a file with the full name really exists)."""
     p = unquote(url.replace("file:///", "").replace("file://", ""))
     full = Path(p) if Path(p).is_absolute() else Path(doc_dir) / p
-    if full.exists():
+    if not share_host(url) and full.exists():   # never touch a network share just to build a key
         return full
     bare = re.split(r"[#?]", p, maxsplit=1)[0] or p
     return Path(bare) if Path(bare).is_absolute() else Path(doc_dir) / bare

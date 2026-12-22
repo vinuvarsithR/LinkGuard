@@ -399,3 +399,31 @@ def test_two_spellings_of_the_same_file_are_one_link(tmp_path):
     (docs / "sub" / "page.md").write_text("[form](../form.md)\n", encoding="utf-8")
     st = _scan(docs, tmp_path / "out").state
     assert list(st["results"]) == ["file:form.md"] and st["counts"]["file:form.md"] == 2
+
+
+# ---------------------------------------------------------------- same-name files, network shares
+
+def test_several_files_with_the_same_name_is_never_auto(tmp_path):
+    docs = tmp_path / "docs"
+    for d in ("x", "y", "z"):
+        (docs / d).mkdir(parents=True)
+        (docs / d / "README.md").write_text(d, encoding="utf-8")
+    (docs / "index.md").write_text("[read me](old/README.md)\n", encoding="utf-8")
+    (docs / "other.md").write_text("[form](old/form-2021.pdf)\n", encoding="utf-8")
+    (docs / "y" / "form-2021.pdf").write_bytes(b"%PDF-1.4")
+    st = _scan(docs, tmp_path / "out").state
+    rem = st["remedies"]["file:old/README.md"]
+    assert rem["decision"] == "SUGGEST" and all(c["ambiguous"] for c in rem["candidates"])
+    assert st["remedies"]["file:old/form-2021.pdf"]["decision"] == "AUTO"     # only one such file: still AUTO
+
+
+def test_network_share_links_are_not_opened_on_a_shared_server(monkeypatch):
+    opened = []
+    monkeypatch.setattr(checkmod.Path, "exists", lambda self: opened.append(str(self)) or False)
+    ck = Checker(use_wayback=False, check_network=False, guard=AddressGuard())
+    for u in (r"\\attacker\share\x.docx", "file://attacker/share/x.docx", "//attacker/share/x"):
+        r = classify(ck, u, u, "local_file", doc_dir="/docs")
+        assert r.label == "BLOCKED" and "attacker" in r.rule
+    assert opened == []
+    ok = Checker(use_wayback=False, check_network=False, guard=AddressGuard(share_hosts=["files01"]))
+    assert classify(ok, r"\\files01\docs\x.docx", r"\\files01\docs\x.docx", "local_file").label == "LOCAL_MISSING"
