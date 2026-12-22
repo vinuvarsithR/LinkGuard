@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import secrets
 import shutil
@@ -21,6 +22,7 @@ from pipeline.models import Models
 from pipeline.linkdb import LinkDB
 from pipeline.extract import SUPPORTED
 from pipeline.writeback import fixed_files
+from pipeline.dashboard import make_router
 from pipeline.netconfig import checker_network_kwargs, is_shared_host, status as network_status
 
 ROOT = Path(__file__).parent
@@ -145,7 +147,7 @@ def setup():
     m = get_models()
     return {"models": m.status if m else {"all": "off (use_models is false in settings.json)"},
             "private": SETTINGS["private"], "snapshots": get_store("snapshots").count(),
-            "memory": get_linkdb().stats(), "formats": sorted(SUPPORTED),
+            "memory": get_linkdb().stats(), "formats": sorted(SUPPORTED), "windows": os.name == "nt",
             "network": network_status(SETTINGS, SHARED)}
 
 
@@ -302,7 +304,25 @@ def download(run_id: str, name: str):
     raise HTTPException(404)
 
 
-app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")
+app.include_router(make_router(RUNS, UPLOADS, DEMO_DOCS, SETTINGS, SHARED, runs, get_run, folder_allowed))
+
+
+# Windows takes file types from the registry, where .js is often "text/plain"; browsers refuse to run such a module.
+for _ext, _type in ((".js", "text/javascript"), (".css", "text/css"), (".svg", "image/svg+xml"), (".woff2", "font/woff2")):
+    mimetypes.add_type(_type, _ext)
+
+
+class Interface(StaticFiles):
+    """The web interface. The browser asks each time whether a file changed (a cheap 304 when it did not), so an
+    updated LinkGuard never shows yesterday's screens."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "max-age=31536000" if path.endswith(".woff2") else "no-cache"
+        return response
+
+
+app.mount("/", Interface(directory=ROOT / "static", html=True), name="static")
 
 
 if __name__ == "__main__":
