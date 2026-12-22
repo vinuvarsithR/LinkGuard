@@ -362,3 +362,37 @@ def test_problems_are_sentences():
     with pytest.raises(Problem) as e:
         accounts_mod.clean_email("not an address")
     assert e.value.to_dict() == {"detail": "'not an address' is not an email address", "field": "email"}
+
+
+# ---------------------------------------------------------------- the command line
+
+def test_the_command_line_lets_a_locked_out_admin_back_in(site, capsys):
+    from team import cli
+    assert cli.main(["people"]) == 0 and "no accounts" in capsys.readouterr().out
+    admin = site.admin()
+    site.person(admin, "viewer")
+    assert cli.main(["people"]) == 0
+    assert [x.split()[:3] for x in capsys.readouterr().out.splitlines()] == [
+        ["asha@acme.com", "admin", "active"], ["viewer@acme.com", "viewer", "active"]]
+
+    assert cli.main(["link", "Asha@acme.com"]) == 0
+    link = capsys.readouterr().out.splitlines()[-1]
+    assert link.startswith("http://localhost:8000/?invite=")
+    assert site().post(f"/api/invite/{link.split('=')[1]}", json={"password": "a new long password"}).status_code == 200
+    assert site().post("/api/login", json={"email": "asha@acme.com", "password": "a new long password"}).status_code == 200
+
+    assert cli.main(["link", "nobody@acme.com"]) == 1 and "has no account" in capsys.readouterr().err
+    assert cli.main(["admin", "viewer@acme.com"]) == 0 and "is an admin now" in capsys.readouterr().out
+    assert cli.main(["admin", "new@acme.com", "--name", "New Person"]) == 0 and "?invite=" in capsys.readouterr().out
+    assert {u["email"]: u["role"] for u in site.team.accounts.list()} == {
+        "asha@acme.com": "admin", "viewer@acme.com": "admin", "new@acme.com": "admin"}
+
+
+def test_logins_can_be_switched_off_again(site, capsys, monkeypatch):
+    from team import cli
+    site.admin()
+    assert site().get("/api/runs").status_code == 401
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    assert cli.main(["logins-off"]) == 1 and site().get("/api/runs").status_code == 401
+    assert cli.main(["logins-off", "--yes"]) == 0
+    assert site().get("/api/runs").status_code == 200 and site().get("/api/session").json()["login_required"] is False
