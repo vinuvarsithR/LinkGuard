@@ -46,9 +46,3 @@ def seconds(iso_time: str) -> float:
         return dt.datetime.fromisoformat(iso_time.replace("Z", "+00:00")).timestamp()
     except (ValueError, AttributeError):
         return 0.0
-
-
-def open_source(kind: str, settings: dict, secret: str, allow_write: bool):
-    from .gdrive import GoogleDrive
-    from .sharepoint import SharePoint
-    return {"sharepoint": SharePoint, "gdrive": GoogleDrive}[kind](settings, secret, allow_write)

@@ -461,10 +461,15 @@ def test_every_way_to_write_a_file_link(url, path, host):
 
 
 def test_a_web_address_without_its_scheme_is_not_a_missing_file():
-    from pipeline.extract import fetchable, link_type, normalize
-    assert link_type("//cdn.example.com/a.html") == "web" and fetchable("//cdn.example.com/a") == "https://cdn.example.com/a"
-    assert normalize("//cdn.example.com/a") == normalize("https://cdn.example.com/a")
-    assert link_type("//files01/docs/x.docx") == "local_file" and link_type("a//b.c/d") == "local_file"
+    from pipeline.extract import Document, make_occ
+
+    def link(doc, raw):
+        o = make_occ(Document(path=doc, name=doc, doc_type=""), "", raw, "", "", "", True)
+        return o.link_type, o.url, o.key
+    web = ("web", "https://cdn.example.com/a", "https://cdn.example.com/a")
+    assert link("page.html", "//cdn.example.com/a") == link("notes.md", "//cdn.example.com/a") == web
+    for doc, raw in (("page.html", "//files01/docs/x.docx"), ("plan.docx", "//files01.corp.example/docs/x.docx")):
+        assert link(doc, raw) == ("local_file", raw, raw)          # Windows file servers
 
 
 def test_a_document_cannot_plant_a_formula_in_the_reports(tmp_path):

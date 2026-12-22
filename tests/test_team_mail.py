@@ -7,7 +7,6 @@ import time
 
 import pytest
 
-import server
 from conftest import GOOD
 from fake_microsoft import CLIENT, SECRET, TENANT, FakeMicrosoft, serve
 from team import graph, mail

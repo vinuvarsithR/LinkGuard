@@ -19,8 +19,10 @@ SUPPORTED = {".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm", ".md", ".markdo
 # Plain-text URL pattern: http(s)://... or www....
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'{}|\\^`\[\]]+", re.I)
 TRAIL = ".,;:!?'\"*"
-# "//cdn.example.com/a.css": a web address with the scheme left out. "//server/share" has no dot: a file server
+# "//cdn.example.com/a" in a web page or Markdown is a web address without its scheme. In a Word file the same text would
+# be a Windows file server, and "//files01/docs" (no dot) is one everywhere.
 NO_SCHEME = re.compile(r"//[\w-]+(\.[\w-]+)+(:\d+)?(/|$)")
+WEB_TEXT = (".html", ".htm", ".md", ".markdown")
 
 
 @dataclass
@@ -77,7 +79,7 @@ def link_type(u: str) -> str:
         return "mailto"
     if lu.startswith("#"):
         return "internal"
-    if lu.startswith(("http://", "https://", "www.")) or NO_SCHEME.match(lu):
+    if lu.startswith(("http://", "https://", "www.")):
         return "web"
     if lu.startswith("file:") or not re.match(r"^[a-z][a-z0-9+.-]*:", lu):
         return "local_file"
@@ -87,8 +89,6 @@ def link_type(u: str) -> str:
 def fetchable(u: str) -> str:
     if u.lower().startswith("www."):
         return "http://" + u  # old documents: let the site redirect to https
-    if NO_SCHEME.match(u):
-        return "https:" + u
     return u
 
 
@@ -149,11 +149,13 @@ def find_plain_urls(text: str):
 
 
 def make_occ(doc: Document, location, raw, anchor, ctx, source, clickable) -> Occurrence:
+    u = "https:" + raw if NO_SCHEME.match(raw) and doc.path.lower().endswith(WEB_TEXT) else raw
+    kind = link_type(u)
     return Occurrence(
         doc_path=doc.path, doc_name=doc.name, location=location, raw_url=raw,
-        url=fetchable(raw), key=normalize(raw) if link_type(raw) == "web" else raw,
+        url=fetchable(u), key=normalize(u) if kind == "web" else raw,
         anchor_text=squash(anchor), context=squash(ctx), source=source,
-        clickable=clickable, link_type=link_type(raw),
+        clickable=clickable, link_type=kind,
     )
 
 
