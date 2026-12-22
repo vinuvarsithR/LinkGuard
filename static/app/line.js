@@ -31,7 +31,7 @@ export function stretch(kind, x, w, y, sw, n, key) {
     for (let i = 0; i < n; i++) { const m = x + u * (i + .5); d += `M${r1(from)} ${y}H${r1(Math.max(from, m - g / 2))}`; from = m + g / 2; }
     return html`<path key=${key} class=${cls} d=${d + `M${r1(Math.min(from, end))} ${y}H${r1(end)}`}/>`;
   }
-  n = Math.max(1, Math.min(n || 99, Math.round(w / (sw * 3.5)) || 1));
+  n = Math.max(1, Math.round(w / (sw * 5)), Math.min(n || 99, Math.round(w / (sw * 3.5))));      // a wave stretched too long would look flat
   const p = (w - sw) / n, a = Math.min(sw * .72, p * .21);
   let d = `M${x + r} ${y}`;
   for (let i = 0; i < n; i++) d += `q${r1(p / 4)} ${r1(-a * 2)} ${r1(p / 2)} 0q${r1(p / 4)} ${r1(a * 2)} ${r1(p / 2)} 0`;

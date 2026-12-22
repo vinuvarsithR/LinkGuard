@@ -1,5 +1,5 @@
 // Review: one link at a time. The sentence from the document, the old and the new address, who backs the new one, yes or no.
-import { html, useState, useEffect, useRef, useMemo, useCallback, api, withKey, go, land, remember, useLoad, useSession, here, cut, openable, num, word, many, wmany, cap, when, linkName, shortUrl, nameUrl, isArchive, pct, date } from '../lib.js';
+import { html, useState, useEffect, useRef, useMemo, useCallback, api, withKey, go, land, remember, useLoad, useSession, here, cut, openable, num, word, many, wmany, cap, when, linkName, shortUrl, nameUrl, isArchive, pct, date, day } from '../lib.js';
 import { Btn, Copy, Icon, Oops, Out, Swap, Trouble, Verdict, Wait, who } from '../ui.js';
 import { Glyph, states } from '../line.js';
 import { Top } from '../main.js';
@@ -153,12 +153,12 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
       <p class="from">${l.quote.doc || row.doc}${l.quote.location ? html`<span>, ${l.quote.location}</span>` : ''}</p>
       <blockquote class=${(l.quote.match || '').length > 60 ? 'long' : ''}>${l.quote.before}<span class=${'mark ' + kind}>${openable(l.quote.match) ? cut(l.quote.match) : l.quote.match}</span>${l.quote.after}</blockquote>
       <div class="finding"><span class="sign"><${Glyph} kind=${kind}/></span><p>${yes ? html`<b>Approved.</b> The link will lead to the new address.` : was ? html`<b>Fixed</b> by ${l.done.by}, ${when(l.done.at)}.` : left ? html`<b>Left as it is.</b> ${short(l)}${code}.`
-        : html`<b>${short(l)}${code}.</b> ${long(l)}${now ? ` It now opens “${now}”.` : ''}`}${l.since && !yes && !was ? html` <span class="soft">Since ${date(l.since)}.</span>` : ''}</p></div>
+        : html`<b>${short(l)}${code}.</b> ${long(l)}${now ? ` It now opens “${now}”.` : ''}`}${l.since && !yes && !was ? html` <span class="soft">Since ${day(l.since)}.</span>` : ''}</p></div>
     </div>
 
     <dl class="swap"><div><dt>In the document</dt><dd class="addr url">${from}</dd></div>
       <div><dt>${yes || was ? 'Will become' : url ? 'Change it to' : 'Replacement'}</dt><dd class="addr url new">${to ? html`${isArchive(url) ? html`<span class="name">${nameUrl(url)}, on web.archive.org</span>` : null}${to} <${Out} url=${url}>Open<//>` : html`<span class="soft">Nothing convincing was found. If you know where the page went, type its address below.</span>`}
-        ${typed ? html`<p class="soft small">Typed by you. LinkGuard has not checked it.</p>` : cand && cand.unverified ? html`<p class="soft small">LinkGuard could not compare this page with the original. Open it before you approve.</p>` : null}</dd></div></dl>
+        ${typed ? html`<p class="soft small">Typed by you. LinkGuard has not checked it.</p>` : cand && cand.unverified ? html`<p class="soft small">LinkGuard could not compare this ${cand.source === 'library' ? 'document' : 'page'} with the original. Open it before you approve.</p>` : null}</dd></div></dl>
 
     ${can ? html`<div class="decide">${yes || left ? html`<${Btn} kind="edge" onClick=${() => decide(l.key, null)}>Undo<//><button class="quiet" onClick=${() => step(1)}>Next link</button>`
       : html`<${Btn} kind="main big" disabled=${!url} onClick=${approve}><${Icon} name="check" width=${2.8}/>${was ? 'Approve this instead' : 'Approve'}<//><${Btn} kind="edge big" onClick=${leave}>Leave as it is<//>`}
@@ -171,7 +171,7 @@ function One({ scan, row, decision, decide, onward, step, at, of, can, next }) {
     ${cand ? html`<section class="proof"><h3>Why this address</h3>
       ${cand.source !== 'local_file' && (cand.title || l.original.title) ? html`<dl class="pair">
         ${l.original.title || l.original.date ? html`<div><dt>The original</dt><dd>${l.original.title || 'Title not kept'} ${l.original.url && cand.source !== 'wayback' ? html`<${Out} url=${l.original.url}>Open<//>` : null}${l.original.date ? html`<small>from the copy saved on ${date(l.original.date)}</small>` : null}</dd></div>` : null}
-        ${cand.source !== 'wayback' ? html`<div><dt>The new page</dt><dd>${cand.title || 'No title'}</dd></div>
+        ${cand.source !== 'wayback' ? html`<div><dt>${cand.source === 'library' ? 'The document' : 'The new page'}</dt><dd>${cand.title || 'No title'}</dd></div>
         ${l.original.title || l.original.date ? html`<div><dt>How alike</dt><dd class="alike"><${Alike} name="Titles" v=${cand.title_sim}/><${Alike} name="Text" v=${cand.text_sim}/></dd></div>` : null}` : null}</dl>` : null}
       <ul class="backers">${cand.backing.map(b => html`<li key=${b.who}><${Verdict} v=${b.verdict}/><b>${who(b)}</b><span class=${b.verdict === 'off' || b.verdict === 'unused' ? 'soft' : ''}>${b.text}</span></li>`)}</ul></section>` : null}
 

@@ -60,6 +60,7 @@ class Candidate:
     reasons: list = field(default_factory=list)
     unverified: bool = False  # offered although its content could not be compared (never AUTO)
     ambiguous: bool = False   # one of several files with the same name (README.md, index.html): never AUTO
+    original: str = ""        # title of the saved copy it was compared with, so the reviewer can see both
 
     def to_dict(self):
         return asdict(self)
@@ -221,6 +222,7 @@ def verify_web(ck: Checker, url: str, source: str, original: str, arch: dict, do
     c.fresh = freshness(f.last_modified)
     c.same_site = reg_domain(url) == reg_domain(original)
     if arch.get("ok"):
+        c.original = arch["title"]
         c.title_sim = title_sim(arch["title"], f.title)
         c.text_sim = text_sim(arch["text"], f.text)
         what = "our own saved copy" if arch.get("origin") == "local" else "the archived copy"
