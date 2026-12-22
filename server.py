@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-import secrets
+import re
 import shutil
 import threading
 import time
@@ -12,6 +12,7 @@ import webbrowser
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -22,23 +23,26 @@ from pipeline.linkdb import LinkDB
 from pipeline.extract import SUPPORTED
 from pipeline.writeback import fixed_files
 from pipeline.netconfig import checker_network_kwargs, is_shared_host, status as network_status
+from team.access import Identity
+from team.api import Team
+from team.common import Problem, plural
 
 ROOT = Path(__file__).parent
-WORK = ROOT / "workspace"
+WORK = Path(os.environ.get("LINKGUARD_WORKSPACE") or ROOT / "workspace")
 RUNS = WORK / "runs"
 UPLOADS = WORK / "uploads"
 DEMO_DOCS = ROOT / "demo_docs"
 MODELS_DIR = ROOT / "models"
-SETTINGS_FILE = ROOT / "settings.json"
+SETTINGS_FILE = Path(os.environ.get("LINKGUARD_SETTINGS") or ROOT / "settings.json")
 
 
 def load_settings() -> dict:
     """settings.json (optional), e.g.
     {"private": true, "internal_domains": ["corp.example.com"], "use_models": true,
      "host": "127.0.0.1", "port": 8000, "api_key": "", "allowed_roots": ["D:/Shared/Docs"],
-     "check_workers": 16, "max_age_hours": 24}
-    Environment variables LINKGUARD_HOST / LINKGUARD_PORT / LINKGUARD_API_KEY override the file
-    (handy in Docker)."""
+     "check_workers": 16, "max_age_hours": 24, "public_url": "https://linkguard.example.com"}
+    Environment variables LINKGUARD_HOST / LINKGUARD_PORT / LINKGUARD_API_KEY / LINKGUARD_PUBLIC_URL override the
+    file (handy in Docker). See README, "Running it for a team"."""
     s = {"private": False, "internal_domains": [], "use_models": True, "host": "127.0.0.1", "port": 8000,
          "api_key": "", "allowed_roots": [], "check_workers": 16, "max_age_hours": 24}
     if SETTINGS_FILE.exists():
@@ -46,7 +50,8 @@ def load_settings() -> dict:
             s.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
         except Exception as e:
             print("settings.json ignored:", e)
-    for k, env in (("host", "LINKGUARD_HOST"), ("port", "LINKGUARD_PORT"), ("api_key", "LINKGUARD_API_KEY")):
+    for k, env in (("host", "LINKGUARD_HOST"), ("port", "LINKGUARD_PORT"), ("api_key", "LINKGUARD_API_KEY"),
+                   ("public_url", "LINKGUARD_PUBLIC_URL")):
         if os.environ.get(env):
             s[k] = int(os.environ[env]) if k == "port" else os.environ[env]
     return s
@@ -83,29 +88,21 @@ def get_store(name: str) -> SnapshotStore:
         _stores[name] = SnapshotStore(WORK / f"{name}.db")
     return _stores[name]
 
-app = FastAPI(title="LinkGuard", docs_url=None, redoc_url=None)
+app = FastAPI(title="LinkGuard", docs_url=None, redoc_url=None, openapi_url=None)
 runs: dict[str, Run] = {}
-
-
-@app.middleware("http")
-async def require_key(request: Request, call_next):
-    """When an api_key is set (always do this if the server is reachable from other machines),
-    every /api/ call needs it as the X-API-Key header or ?key=... (the browser UI asks once)."""
-    key = SETTINGS.get("api_key")
-    if key and request.url.path.startswith("/api/"):
-        given = request.headers.get("x-api-key") or request.query_params.get("key") or ""
-        if not secrets.compare_digest(given, key):
-            return JSONResponse({"detail": "API key required"}, status_code=401)
-    return await call_next(request)
+_runs_lock = threading.Lock()
+team = Team(WORK, SETTINGS, SHARED)
+team.install(app)      # logins, roles and the team routes; on one person's laptop it lets everything through
 
 
 def get_run(run_id: str) -> Run:
     """A scan from this session, or one saved on disk by an earlier session / the command line."""
-    run = runs.get(run_id)
-    if run is None:
-        d = RUNS / Path(run_id).name
-        if (d / "results.json").exists():
-            run = runs[run_id] = Run.load(d)
+    with _runs_lock:       # one Run object per scan, also when two people open an old one at the same moment
+        run = runs.get(run_id)
+        if run is None:
+            d = RUNS / Path(run_id).name
+            if (d / "results.json").exists():
+                run = runs[run_id] = Run.load(d)
     if run is None:
         raise HTTPException(404, "run not found")
     return run
@@ -156,7 +153,9 @@ def list_runs():
     for d in sorted(RUNS.glob("*/results.json"), reverse=True)[:50]:
         try:
             st = json.loads(d.read_text(encoding="utf-8"))
-            out.append({"id": d.parent.name, "folder": st.get("folder"), "summary": st.get("summary", {})})
+            out.append({"id": d.parent.name, "folder": st.get("folder"), "summary": st.get("summary", {}),
+                        "source": st.get("source") or {"type": "folder", "name": st.get("folder")},
+                        "started_by": st.get("started_by"), "error": st.get("error", "")})
         except Exception:
             continue
     return out
@@ -185,34 +184,59 @@ async def upload(files: list[UploadFile] = File(...)):
     return {"folder": str(up), "files": saved}
 
 
-@app.post("/api/run")
-async def start_run(req: Request):
-    body = await req.json()
-    mode = body.get("mode", "demo")
+def launch_scan(mode: str, folder: Path, private: bool, started_by: dict, source: dict | None = None,
+                **run_kw) -> Run:
+    """Start a scan in the background: from the web page, or from a schedule. run_kw: extra options of Run."""
     if mode == "demo":
-        folder = DEMO_DOCS
         kw = dict(wayback_base="http://localhost:8765", wayback_web="http://localhost:8765",
                   timeout_read=3.0, retries=0, snapshots=get_store("demo_snapshots"), check_network=False)
+        run_kw["animate"] = True
     else:
-        folder = Path(body.get("folder") or "").expanduser()
-        if not folder.exists() or not folder.is_dir():
-            raise HTTPException(400, f"Folder not found: {folder}")
-        if not folder_allowed(folder) and not folder.resolve().is_relative_to(UPLOADS.resolve()):
-            raise HTTPException(403, "This folder is outside the allowed_roots in settings.json")
-        private = bool(body.get("private", SETTINGS["private"]))
         kw = dict(timeout_read=12.0, retries=1, snapshots=get_store("snapshots"), private=private,
                   internal_domains=tuple(SETTINGS.get("internal_domains", [])),
                   **checker_network_kwargs(SETTINGS, SHARED))
+        run_kw.update(workers=int(SETTINGS.get("check_workers", 16)), linkdb=get_linkdb(),
+                      extract_workers=max(1, (os.cpu_count() or 2) - 1))
     kw["models"] = get_models()
     run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
-    if mode == "demo":
-        run = Run(run_id, folder, RUNS, kw, animate=True)
-    else:
-        run = Run(run_id, folder, RUNS, kw, workers=int(SETTINGS.get("check_workers", 16)), linkdb=get_linkdb(),
-                  extract_workers=max(1, (os.cpu_count() or 2) - 1))
+    run = Run(run_id, folder, RUNS, kw, info={"source": source or {"type": "folder", "name": str(folder)},
+                                              "started_by": started_by}, **run_kw)
     runs[run_id] = run
     run.start()
-    return {"run_id": run_id, "folder": str(folder), "mode": mode}
+    return run
+
+
+def check_folder(folder: Path, who: Identity | None = None):
+    """May this folder be scanned (by this person)? Raises with the reason if not."""
+    if not folder.exists() or not folder.is_dir():
+        raise Problem(f"Folder not found: {folder}", field="folder")
+    if not folder_allowed(folder):
+        raise Problem("This folder is outside the allowed_roots in settings.json", status=403, field="folder")
+    if who is not None and not SETTINGS.get("allowed_roots") and not who.may("manage"):
+        # on a team server an empty list means "nobody has decided yet", not "the whole disk for everyone"
+        raise Problem("Only an admin can scan any folder on the server. Ask an admin to add this folder to "
+                      "allowed_roots in settings.json, or upload the files instead.", status=403, field="folder")
+
+
+@app.post("/api/run")
+async def start_run(req: Request):
+    body = await req.json()
+    who = req.state.who
+    mode = body.get("mode", "demo")
+    source = None
+    if mode == "demo":
+        folder, source = DEMO_DOCS, {"type": "demo", "name": "Demo sites"}
+    else:
+        folder = Path(body.get("folder") or "").expanduser()
+        if folder.is_dir() and folder.resolve().is_relative_to(UPLOADS.resolve()):
+            names = sorted(p.name for p in folder.iterdir())
+            source = {"type": "upload", "name": names[0] if len(names) == 1 else f"{len(names)} uploaded files"}
+        else:
+            check_folder(folder, who)
+    run = launch_scan(mode, folder, bool(body.get("private", SETTINGS["private"])),
+                      {"name": who.name, "kind": "person"}, source)
+    team.db.log(who, "scan.started", f"Started a scan of {run.state['source']['name']}", run.id)
+    return {"run_id": run.id, "folder": str(folder), "mode": mode}
 
 
 @app.get("/api/events/{run_id}")
@@ -241,11 +265,33 @@ def state(run_id: str):
     return JSONResponse(json.loads(json.dumps(run.state, default=str)))
 
 
+def approver(req: Request, body: dict) -> str:
+    """The name written into the change log. With logins it is the signed-in person, whatever the browser sends;
+    without a login (one person at their own computer) it is the name they typed."""
+    who = req.state.who
+    return (str(body.get("reviewer") or "").strip() or who.name) if who.role == "owner" else who.label
+
+
+UNSAFE_LINK = re.compile(r"[\s\x00-\x1f]*(javascript|vbscript|data)\s*:", re.I)    # would run code when clicked
+
+
+def scanned(run: Run) -> str:
+    return (run.state.get("source") or {}).get("name") or str(run.folder)
+
+
 @app.post("/api/apply/{run_id}")
 async def apply(run_id: str, req: Request):
     run = get_run(run_id)
     body = await req.json()
-    log = run.apply(body.get("approvals", []), body.get("reviewer") or "reviewer")
+    # {key, url} only: a per-link "reviewer" is for the Excel review sheet and must not get around the login
+    approvals = [{"key": str(a["key"]), "url": str(a["url"]).strip()} for a in body.get("approvals", [])
+                 if a.get("key") and a.get("url")]
+    for a in approvals:
+        if UNSAFE_LINK.match(a["url"]):
+            raise Problem(f"{a['url'][:60]} is not an address a document should link to")
+    log = await run_in_threadpool(run.apply, approvals, approver(req, body))
+    team.db.log(req.state.who, "fixes.approved", f"Approved {plural(len(approvals), 'fix', 'fixes')} in {scanned(run)}",
+                run_id)
     return {"changes": log, "files": fixed_files(run.dir)}
 
 
@@ -275,7 +321,10 @@ async def replace_originals(run_id: str, req: Request):
     run = get_run(run_id)
     _replace_allowed(run)
     body = await req.json()
-    res = run.replace_originals(body.get("files"), body.get("reviewer") or "reviewer")
+    res = await run_in_threadpool(run.replace_originals, body.get("files"), approver(req, body))
+    n = sum(r["status"] in ("replaced", "updated") for r in res)
+    team.db.log(req.state.who, "originals.replaced", f"Put fixes into {plural(n, 'original file')} of {scanned(run)}",
+                run_id)
     return {"results": res, "files": run.originals()}
 
 
@@ -285,7 +334,9 @@ async def undo_originals(run_id: str, req: Request):
     run = get_run(run_id)
     _replace_allowed(run)
     body = await req.json()
-    res = run.undo(body.get("files"), body.get("reviewer") or "reviewer", bool(body.get("force")))
+    res = await run_in_threadpool(run.undo, body.get("files"), approver(req, body), bool(body.get("force")))
+    n = sum(r["status"] == "restored" for r in res)
+    team.db.log(req.state.who, "originals.restored", f"Put back {plural(n, 'original file')} of {scanned(run)}", run_id)
     return {"results": res, "files": run.originals()}
 
 
@@ -307,9 +358,10 @@ app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")
 
 if __name__ == "__main__":
     import uvicorn
-    host = SETTINGS["host"]
-    if host not in ("127.0.0.1", "localhost") and not SETTINGS.get("api_key"):
-        raise SystemExit("Refusing to listen on " + host + " without an api_key (settings.json or LINKGUARD_API_KEY).")
-    if host in ("127.0.0.1", "localhost"):
+    host, cert, cert_key = SETTINGS["host"], SETTINGS.get("https_cert"), SETTINGS.get("https_key")
+    if not SHARED:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()
-    uvicorn.run(app, host=host, port=PORT, log_level="warning")
+    print(team.welcome(PORT, https=bool(cert)))
+    uvicorn.run(app, host=host, port=PORT, log_level="warning", ssl_certfile=cert or None, ssl_keyfile=cert_key or None,
+                # addresses of proxies whose X-Forwarded-* headers may be believed
+                forwarded_allow_ips=SETTINGS.get("trusted_proxies") or "127.0.0.1")

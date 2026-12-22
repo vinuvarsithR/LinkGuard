@@ -15,14 +15,22 @@ from .writeback import write_report, apply_changes
 
 STAGES = ["extract", "detect", "replace", "verify", "writeback", "review"]
 
+# answers that may only mean "bad moment": a scheduled scan looks at these links a second time before it believes them
+SECOND_LOOK = {"TIMEOUT", "CONNECTION_FAILURE", "DNS_FAILURE", "SERVER_ERROR", "OFFLINE"}
+
 
 class Run:
     def __init__(self, run_id: str, folder: Path, out_root: Path, checker_kwargs: dict, workers: int = 8,
-                 linkdb=None, extract_workers: int = 1, animate: bool = False, verbose_limit: int = 3000):
+                 linkdb=None, extract_workers: int = 1, animate: bool = False, verbose_limit: int = 3000,
+                 info: dict | None = None, prepare=None, describe=None, second_look: float = 0.0):
         """linkdb: pipeline.linkdb.LinkDB to reuse work between scans (or None).
         extract_workers: processes used to read files. animate: slow the link list down for the demo UI.
         verbose_limit: above this many links, per-link events are replaced by progress events
-        (a browser cannot usefully show 100k rows arriving one by one)."""
+        (a browser cannot usefully show 100k rows arriving one by one).
+        info: facts to keep with the results, such as {"source": ..., "started_by": ...}.
+        prepare: called with this run before the first file is read (fetches a connected library into `folder`).
+        describe: document -> extra fields for the report (its web address and path in that library).
+        second_look: seconds to wait before checking links that did not answer once more (scheduled scans)."""
         self.id = run_id
         self.linkdb = linkdb
         self.extract_workers = extract_workers
@@ -36,8 +44,11 @@ class Run:
         self.events: list[dict] = []
         self.cond = threading.Condition()
         self.done = False
+        self.prepare, self.describe, self.second_look = prepare, describe, second_look
+        self.originals_in = None    # set for a connected library: puts fixes back there instead of on this disk
+        self.writing = threading.RLock()     # two reviewers approving at the same moment: one after the other
         self.state = {"id": run_id, "folder": str(folder), "documents": [], "occurrences": [],
-                      "results": {}, "remedies": {}, "counts": {}, "summary": {}, "changes": []}
+                      "results": {}, "remedies": {}, "counts": {}, "summary": {}, "changes": [], **(info or {})}
 
     # ------------------------------------------------------------ events
     def emit(self, kind: str, data: dict | None = None):
@@ -59,13 +70,20 @@ class Run:
         try:
             self._pipeline()
         except Exception as e:
-            import traceback
-            traceback.print_exc()
-            self.emit("error", {"message": f"{type(e).__name__}: {e}"})
+            message = getattr(e, "detail", "")      # a sentence written for people (team.common.Problem)
+            if not message:
+                import traceback
+                traceback.print_exc()
+                message = f"{type(e).__name__}: {e}"
+            self.state["error"] = message
+            self.emit("error", {"message": message})
         finally:
-            self.done = True
-            self.save()
-            self.emit("done", {})
+            try:
+                self.save()
+            finally:
+                with self.cond:     # together, so nobody sees "done" without its event or before the results are saved
+                    self.done = True
+                    self.emit("done", {})
 
     def _pipeline(self):
         st = self.state
@@ -76,14 +94,19 @@ class Run:
         st["setup"] = {"models": models.status if models else {}, "private": self.checker.private,
                        "snapshots": self.checker.snapshots.count() if self.checker.snapshots is not None else 0}
         self.emit("setup", st["setup"])
+        if self.prepare is not None:
+            self.prepare(self)
         self.emit("stage", {"stage": "extract", "status": "running"})
         doc_dates = {}
         cached_docs = 0
         for doc in crawl(self.folder, cache=self.linkdb, workers=self.extract_workers):
-            st["documents"].append(doc.to_dict())
+            about = doc.to_dict()
+            if self.describe is not None:
+                about.update(self.describe(doc))
+            st["documents"].append(about)
             quiet = len(st["occurrences"]) >= self.verbose_limit
             if not quiet:
-                self.emit("document", doc.to_dict())
+                self.emit("document", about)
             elif len(st["documents"]) % 200 == 0:
                 self.emit("progress", {"stage": "extract", "done": len(st["documents"]), "total": 0})
             for occ in doc.links:
@@ -128,6 +151,19 @@ class Run:
                     self.emit("checked", r)
                 elif n % 200 == 0:
                     self.emit("progress", {"stage": "detect", "done": n, "total": len(uniq)})
+        if self.second_look > 0:
+            again = [uniq[k] for k, r in st["results"].items() if r["label"] in SECOND_LOOK]
+            if again:
+                self.emit("stage", {"stage": "detect", "status": "running", "second_look": len(again),
+                                    "wait_seconds": self.second_look})
+                time.sleep(self.second_look)
+                for o in again:
+                    self.checker.forget(o["url"])
+                with ThreadPoolExecutor(self.workers) as ex:
+                    for r in ex.map(check_one, again):
+                        st["results"][r["key"]] = r
+                        if len(uniq) <= self.verbose_limit:
+                            self.emit("checked", r)
         if self.checker.offline_seen:
             off = sum(1 for r in st["results"].values() if r["label"] == "OFFLINE")
             self.emit("network", {"offline_links": off,
@@ -224,6 +260,10 @@ class Run:
     # ------------------------------------------------------------ apply
     def apply(self, approvals: list[dict], reviewer: str = "reviewer") -> list[dict]:
         """approvals: [{key, url}] -> write fixed copies for every occurrence of each key."""
+        with self.writing:
+            return self._apply(approvals, reviewer)
+
+    def _apply(self, approvals: list[dict], reviewer: str) -> list[dict]:
         st = self.state
         self.emit("stage", {"stage": "writeback", "status": "running"})
         items = []
@@ -257,20 +297,29 @@ class Run:
         return log
 
     # ------------------------------------------------------------ put fixes into the originals (with undo)
+    def _place(self):
+        """What puts fixes into the originals: files on this computer, or a connected SharePoint / Drive library.
+        Both have overview, replace_originals and undo, and follow the same rules."""
+        if self.originals_in is not None:
+            return self.originals_in
+        if (self.state.get("source") or {}).get("connection_id"):
+            raise RuntimeError("This scan is of a connected library. Put its fixes back from the LinkGuard web page.")
+        from . import replace
+        return replace
+
     def originals(self) -> list[dict]:
-        from .replace import overview
-        return overview(self.dir)
+        return self._place().overview(self.dir)
 
     def replace_originals(self, files: list[str] | None = None, by: str = "reviewer") -> list[dict]:
-        from .replace import replace_originals
-        out = replace_originals(self.dir, files, by)
+        with self.writing:
+            out = self._place().replace_originals(self.dir, files, by)
         for row in out:
             self.emit("replaced", row)
         return out
 
     def undo(self, files: list[str] | None = None, by: str = "reviewer", force: bool = False) -> list[dict]:
-        from .replace import undo
-        out = undo(self.dir, files, by, force)
+        with self.writing:
+            out = self._place().undo(self.dir, files, by, force)
         for row in out:
             self.emit("undone", row)
         return out
