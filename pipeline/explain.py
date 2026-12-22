@@ -99,7 +99,15 @@ CAUSE = [
                                        "allowed list, so LinkGuard did not check whether it still works."),
     ("BLOCKED", "cloud metadata", "This is an internal address of a cloud server, which LinkGuard never opens."),
     ("BLOCKED", "JavaScript", "This page builds itself inside a web browser, so LinkGuard could not read it."),
+    ("BLOCKED", "signing in", "This page opens only after signing in, so LinkGuard could not see whether this link still "
+                              "works."),
     ("BLOCKED", "login", "This link opens what looks like a sign-in page, so LinkGuard could not see what is behind it."),
+    ("NOT_CHECKED", "connected library", "This link leads out of the connected library, so LinkGuard did not check it."),
+    ("NOT_CHECKED", "could not be checked", "Something went wrong while LinkGuard checked this link, so nothing is known "
+                                            "about it."),
+    ("LOCAL_MISSING", "Google Drive bin", "The document this link points to is in the Google Drive bin."),
+    ("LOCAL_MISSING", "SharePoint library", "The document this link points to is not in the connected SharePoint library any "
+                                            "more."),
     ("HARD_BROKEN", "redirect loop", "This address keeps sending visitors on to other addresses without end, so no page "
                                      "ever opens."),
     ("SOFT_404", "made-up address", "This link opens a page, but the site shows that same page for a made-up address too, "
@@ -112,6 +120,7 @@ FOUND = {
     "permanent_redirect": "The site itself sends the old address on to the suggested one, as a permanent move.",
     "url_variant": "The suggested address is a small change to the old one.",
     "local_file": "LinkGuard found a file with the same name in another folder.",
+    "library": "LinkGuard found a document with the same name elsewhere in the connected library.",
     "repo_search": "LinkGuard found the suggested page by searching the saved copies of your own pages.",
     "archived_redirect": "The Wayback Machine's records show that the old address used to lead to the suggested one.",
     "sitemap": "LinkGuard found the suggested page in the site's own list of pages.",
@@ -271,6 +280,8 @@ def look_text(f: dict) -> str:
         return ""
     if f["source"] == "wayback":
         return "An archived copy stays as it was on that day and is never updated."
+    if f["source"] == "library":
+        return "The old document is gone, so there was nothing to compare it with: open the suggested one before you decide."
     if f["source"] == "local_file":
         return "LinkGuard compared only the file names, not what is inside the files" + \
             (", so check that this is the right one." if f["ambiguous"] else ".")

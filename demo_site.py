@@ -2,7 +2,7 @@
 
 Every kind of link problem the pipeline detects has one page here, so the demo
 works even when the college network blocks real sites. It runs on port 8765.
-The 'Live web' mode in the app ignores this and uses real sites + archive.org.
+Scanning a folder or chosen files ignores this and uses real sites + archive.org.
 """
 from __future__ import annotations
 
@@ -197,7 +197,7 @@ async def snapshot(ts: str, rest: str, request: Request):
 
 def run():
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="error")       # a warning for each https try would only puzzle
 
 
 if __name__ == "__main__":

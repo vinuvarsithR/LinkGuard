@@ -24,19 +24,37 @@ To use the trained models as well (after you have a `models` folder, see "Traini
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-ml.txt
 ```
-The badge "Models: 3/3 on" in the top bar shows which models were loaded. With no models the app still
-runs, using its rules only. The language model that explains suggestions is a separate, optional step: see
-"Explanations in plain English" below.
+**Settings** shows which models are running and, if one is off, why. With no models the app still runs, using its
+rules only. The language model that explains suggestions is a separate, optional step: see "Explanations in plain English"
+below.
 
-## Two modes, and private mode
-- **Demo sites** (default): a built-in fake website (port 8765) and fake Wayback Machine. Every problem type
-  has one example, including a page that moved with no redirect (found by searching the site's own pages).
+For a whole team, with logins, scans on a schedule, alert emails, SharePoint and Google Drive: see [TEAM.md](TEAM.md).
+
+## Starting a scan
+- **A folder**: type its path (e.g. `D:\Link rot\docs`) or press Browse and pick it.
+- **Files**: choose them, or drop them on the page (.pdf, .docx, .pptx, .xlsx, .html/.htm, .md).
+- **Sample documents**: two made-up documents, a built-in fake website (port 8765) and a fake Wayback Machine. Every
+  problem type has one example, including a page that moved with no redirect (found by searching the site's own pages).
   Works offline and gives the same result every time.
-- **Live web**: type a folder path (e.g. `D:\Link rot\docs`) or drop files on the page
-  (.pdf, .docx, .pptx, .xlsx, .html/.htm, .md).
-- **Private** (tick box, or `"private": true` in `settings.json`): nothing is sent to archive.org or any other
+- **Keep this scan private** (tick box, or `"private": true` in `settings.json`): nothing is sent to archive.org or any other
   outside service. Internal addresses (intranet, `.local`, `.corp`, private IPs, and any domain listed in
-  `settings.json` → `internal_domains`) are never sent outside, even when Private is off.
+  `settings.json` → `internal_domains`) are never sent outside, even when this is off.
+
+## The screens
+A link is an underlined phrase, so LinkGuard draws every link as a line, the same way on every screen: solid blue
+works, red with gaps is broken, an amber wave opens the wrong page, grey dots can't be checked, and a blue line with
+a sleeve on it was fixed.
+- **Overview**: all your folders at their latest scan, what broke since the scan before, the documents to look at
+  first, and the fixes made so far with who backed each one: the rules, the match model (model 2), the search model
+  (model 1), or only the person who approved it.
+- **Scans**: every scan so far. Open one for its result, all its links and all its documents.
+- **Fixes**: one link at a time, with the sentence it stands in, the original page next to the replacement, and what
+  the rules and the models say. Approve it, leave it, or give an address of your own.
+- **Corrected files**: the fixed copies, a button that puts them into the originals and one that takes them back out,
+  and the places a person has to change by hand.
+
+The interface is plain HTML, CSS and JavaScript in `static/`, with no build step. The fonts and the one library it uses
+(Preact with htm) are in that folder, so it works on a network without internet access.
 
 ## What each part does
 | Part | File | What it does |
@@ -47,9 +65,11 @@ runs, using its rules only. The language model that explains suggestions is a se
 | Saved copies | `pipeline/snapshots.py` | Keeps LinkGuard's own copy of every healthy page (SQLite). Later, a broken link is compared with this copy; archive.org is only a fallback for public links |
 | 3 Find | `pipeline/remedy.py`, `pipeline/index.py` | Candidates: permanent redirect, small address changes, moved local file, **search of your own pages (BM25 + model 1, fused with RRF)**, archived copy |
 | 4 Verify | `pipeline/remedy.py`, `pipeline/models.py` | **Model 2** gives P(same content as the original); thresholds chosen on validation data. Without it, the original rule score is used |
-| 5 Review | UI | Reviewer ticks the fixes to apply; nothing is written before this |
+| 5 Review | `static/` | A reviewer approves or leaves each fix; nothing is written before this |
 | Explain | `pipeline/compare.py`, `pipeline/explain.py`, `pipeline/llm.py` | Says in plain English what is wrong with a link and what the suggested page is. Rules state the facts, an optional small language model says what each page is about. It decides nothing |
 | 6 Write back & log | `pipeline/writeback.py` | Edits link targets in a new copy (`name.fixed.ext`) for every supported type; originals backed up, never changed; every change goes to `change_log.csv` |
+| Dashboard | `pipeline/dashboard.py` | Sums up each scan for the screens: what is left to fix, what broke since the scan before, and who backed each fix |
+| Team | `team/` | Logins and roles, scans on a schedule with alert emails, connected SharePoint and Google Drive libraries ([TEAM.md](TEAM.md)) |
 
 Fill the saved-copy store with an organisation's own pages (run inside the network, e.g. weekly):
 ```
@@ -120,7 +140,7 @@ folder (so `hr/policy.md` and `it/policy.md` stay separate), and an untouched co
 Approving more fixes later in the same scan adds to the earlier ones; the fixed copy is always rebuilt from the
 original with every approval so far.
 
-`replace` (or `POST /api/originals/<run id>/replace`) then puts the fixed copies into the original files:
+`replace` (or the button on the **Corrected files** page) then puts the fixed copies into the original files:
 - only files that have not changed since the scan (checked by SHA-256); an edited file is skipped, never overwritten;
 - in one atomic rename, so a crash leaves the old file or the new one, never half of each;
 - every action is logged in `replace_log.csv`, and `undo` puts the original back. Undo refuses if someone edited the
@@ -145,11 +165,11 @@ original with every approval so far.
   `block_private_addresses: true` turns it on for a laptop too; the command line has `--block-private`.
 
 ## Running it for a team (server / Docker)
-`settings.json` (copy `settings.example.json`) can set `host`, `port`, `api_key`, `allowed_roots` (folders a scan may
-read), `check_workers`, `max_age_hours`, and the safety settings above. On a shared server, putting fixes into the
-original files must be switched on with `allow_replace_originals: true` and needs `allowed_roots`. The server refuses to listen on anything but localhost without an
-`api_key`; the browser UI asks for the key once. Docker: see the comment at the top of `Dockerfile`.
-Past scans are kept on disk and listed at `/api/runs` after a restart.
+[TEAM.md](TEAM.md) has the steps: https, the first admin account, roles, schedules, email, SharePoint, Google Drive, Docker.
+In short, `settings.json` (copy `settings.example.json`) sets `host` and `allowed_roots` (the folders a scan may read).
+As soon as other computers can reach LinkGuard, everybody has to sign in. On such a server, putting fixes into the
+original files must be switched on with `allow_replace_originals: true` and needs `allowed_roots`.
+Past scans are kept on disk and are still under **Scans** after a restart.
 Security rule: cloud metadata addresses (169.254.169.254 etc.) are never fetched, even after a redirect.
 
 ## The three trained models
@@ -184,7 +204,7 @@ Splitting by site means the test sites are never seen in training (no leakage).
 | Does the whole system fix real links better? | `training/evaluate_end_to_end.py` | rules only vs with models, on hand-labelled real links |
 | Are the explanations true, and can a page trick them? | `training/make_explain_cases.py`, `training/evaluate_explain.py` | sentences next to their pages, planted mistakes, hidden instructions |
 
-Tests (no internet, no models needed): `python -m pytest -q`
+Tests (no internet, no models needed): `pip install -r requirements-dev.txt`, then `python -m pytest -q`
 
 ## Known limits
 - Plain-text URLs in PDF, Word, PowerPoint and Excel are reported, not rewritten (rewriting printed text breaks the
@@ -192,6 +212,8 @@ Tests (no internet, no models needed): `python -m pytest -q`
 - Old binary formats (.doc, .ppt, .xls) are not read; convert them first.
 - A replacement is only verified when there is a saved copy of the original to compare with; strong leads without
   one are offered as unverified suggestions for a person to check.
+- SharePoint, Google Drive, and email through Microsoft 365 or Gmail are tested against stand-ins only, not yet with real
+  accounts. Links in Google Sheets and Slides are found, but have to be changed by hand.
 - Behind an outbound proxy (HTTPS_PROXY) only the address name is checked against the private-address rule; the
   proxy itself should refuse private addresses.
 - The training sites are public stand-ins for a company intranet; results on a real intranet may differ.

@@ -2,6 +2,7 @@
 No network, no language model (a stand-in plays the model).   Run:  python -m pytest -q"""
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -10,8 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from pipeline import check, remedy
 from pipeline import explain as E
-from pipeline import remedy
 from pipeline.check import LABELS, Checker, classify
 from pipeline.compare import compare_pages, sentences, turned
 from pipeline.index import RepoIndex
@@ -122,7 +123,13 @@ def test_every_label_and_source_has_a_sentence():
     ("BLOCKED", "network share on fileserver: not opened on a shared server (add it to allowed_roots ...)", "shared folder"),
     ("BLOCKED", "private or internal address: not fetched on a shared server (security rule)", "inside a private network"),
     ("BLOCKED", "page is drawn by JavaScript and no browser was available to read it", "builds itself"),
+    ("BLOCKED", "only opens after signing in; needs a person", "only after signing in"),
     ("BLOCKED", "trained page-state model: login or access wall (p=0.93)", "looks like a sign-in page"),
+    ("NOT_CHECKED", "mailto link: recorded, not fetched", "such as an e-mail address"),
+    ("NOT_CHECKED", "leads out of the connected library, so it was not checked", "leads out of the connected library"),
+    ("NOT_CHECKED", "could not be checked (UnicodeError)", "Something went wrong"),
+    ("LOCAL_MISSING", "it is in the Google Drive bin", "is in the Google Drive bin"),
+    ("LOCAL_MISSING", "it is not in the SharePoint library Policies any more", "not in the connected SharePoint library"),
     ("HARD_BROKEN", "redirect loop / too many redirects", "without end"),
     ("SOFT_404", "page says 'not found' but server reports success", "shows is a “not found” message"),
     ("SOFT_404", "a made-up address on this site returns the same page", "made-up address"),
@@ -139,6 +146,14 @@ def test_every_cause_has_its_own_true_sentence(label, rule, says):
     t = text(st)
     assert says in t and ("Open it yourself" in t) == (label == "BLOCKED")
     assert "blocks automatic checks" not in t or "403" in rule       # only said about a site that really does
+
+
+def test_a_new_cause_needs_a_sentence_of_its_own():
+    """Whoever adds another reason for BLOCKED: "the website blocks automatic checks" may not be true for it."""
+    causes = re.findall(r'res\("BLOCKED", f?"([^"]+)', Path(check.__file__).read_text(encoding="utf-8"))
+    assert len(causes) >= 7
+    for c in causes:
+        assert c.startswith("site refused") or any(x[0] == "BLOCKED" and x[1] in c for x in E.CAUSE), c
 
 
 def test_nobody_is_told_to_open_a_cloud_servers_inner_address():
@@ -198,6 +213,8 @@ def test_the_same_title_outweighs_the_models_doubt():
 
 
 def test_special_cases_are_explained():
+    st = state(label="LOCAL_MISSING", source="library", title_sim=1.0, compare={}, unverified=True)
+    assert "elsewhere in the connected library" in text(st) and "nothing to compare it with" in text(st)
     st = state(source="local_file", title_sim=0.9, compare={}, url="docs/setup.md")
     assert "only the file names" in text(st)
     st = state(status_label="BLOCKED", unverified=True)
@@ -399,7 +416,14 @@ def test_unknown_link_or_scan(web, monkeypatch):
         assert "error" in _events(c.get(path, params={"link": link}))[-1]
     monkeypatch.setitem(server.SETTINGS, "api_key", "k1")
     assert c.get("/api/explain/r1", params={"link": OLD}).status_code == 401
-    assert _events(c.get("/api/explain/r1", params={"link": OLD, "key": "k1"}))[-1]["done"]
+    assert _events(c.get("/api/explain/r1", params={"link": OLD}, headers={"X-API-Key": "k1"}))[-1]["done"]
+
+
+def test_with_logins_only_signed_in_people_read_explanations(site):
+    admin = site.admin()
+    ask = lambda who: who.get("/api/explain/r1", params={"link": OLD})
+    assert ask(site()).status_code == 401
+    assert "not part of the scan" in _events(ask(site.person(admin, "viewer")))[-1]["error"]
 
 
 def test_closing_the_stream_stops_the_work(tmp_path):

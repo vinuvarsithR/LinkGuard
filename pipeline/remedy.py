@@ -36,6 +36,7 @@ SOURCE_NAME = {
     "archived_redirect": "Where the old address redirected to (Wayback record)",
     "sitemap": "Found in the site's own sitemap",
     "wayback": "Archived copy (Wayback Machine)",
+    "library": "Same name found elsewhere in the connected library",
 }
 COMPARED = 3      # candidates per link that get a stored comparison (the review screen shows a few, not all)
 VETO_LABELS = {"SOFT_404", "REDIRECT_HOMEPAGE", "PARKED", "OFF_TOPIC", "REDIRECT_SECTION"}
@@ -61,6 +62,7 @@ class Candidate:
     reasons: list = field(default_factory=list)
     unverified: bool = False  # offered although its content could not be compared (never AUTO)
     ambiguous: bool = False   # one of several files with the same name (README.md, index.html): never AUTO
+    original: str = ""        # title of the saved copy it was compared with, so the reviewer can see both
     compare: dict = field(default_factory=dict)   # what the two pages say and how they differ (pipeline/compare.py)
 
     def to_dict(self):
@@ -116,6 +118,12 @@ def _file_index(root: Path, max_age: float = 120.0) -> dict[str, list[Path]]:
                 idx.setdefault(p.name.lower(), []).append(p)
         _FILE_INDEX[key] = (time.time(), idx)
         return idx
+
+
+def forget_files(root: Path):
+    """Look at this folder again: a new scan starts, and files may have moved since the last one."""
+    with _FILE_INDEX_LOCK:
+        _FILE_INDEX.pop(str(Path(root).resolve()), None)
 
 
 def find_local(name: str, root: Path) -> list[Path]:
@@ -217,6 +225,7 @@ def verify_web(ck: Checker, url: str, source: str, original: str, arch: dict, do
     c.fresh = freshness(f.last_modified)
     c.same_site = reg_domain(url) == reg_domain(original)
     if arch.get("ok"):
+        c.original = arch["title"]
         c.title_sim = title_sim(arch["title"], f.title)
         c.text_sim = text_sim(arch["text"], f.text)
         what = "our own saved copy" if arch.get("origin") == "local" else "the archived copy"
@@ -243,6 +252,18 @@ def remediate(ck: Checker, result: CheckResult, doc_date: str, repo_root: Path, 
     cands: list[Candidate] = []
     url = result.url
     focus = f"{(context or {}).get('anchor', '')} {(context or {}).get('context', '')}"
+
+    # a document of a connected library: only the library can know where it went
+    libraries = ck.library_of(url)
+    if libraries and result.label != "REDIRECT_OK":
+        for address, path in dict.fromkeys(found for lib in libraries for found in lib.moved(url)):
+            c = Candidate(url=address, source="library", source_name=SOURCE_NAME["library"], status_label="OK",
+                          status_name="Working", title=path.rsplit("/", 1)[-1], title_sim=1.0, same_site=True,
+                          bucket="SUGGEST", score=50.0, unverified=True)
+            c.reasons = [f"A document with this name is now at {path}",
+                         "Unverified: the old document is gone, so there is nothing to compare with; check it by hand"]
+            cands.append(c)
+        return cands
 
     # local file links
     if result.label == "LOCAL_MISSING":
