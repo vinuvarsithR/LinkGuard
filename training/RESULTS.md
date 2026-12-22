@@ -112,7 +112,8 @@ explained. It found these with its rules only: the three trained models were not
 145 are the right page and 68 are not. LinkGuard had turned down 23 of those 68 by itself (decision MANUAL), so it offers
 45 wrong pages for approval. For 63 the text is mostly the same, for 71 little of it is shared, and 11 are archived
 copies, where only the original is described. All pages are public, so the language model may have met some of them in its
-own training. It has never met a company's internal pages, and its numbers there can be different.
+own training. It has never met a company's internal pages, and its numbers there can be different. The raw data and the exact code of the
+test are kept with the project's files, not here, because the page texts keep their own licences.
 
 ### Is it true?
 | | Manuals | Company policies | Together |
@@ -172,7 +173,7 @@ and a page's title can still be shown, in quotation marks, as what the page call
 explanation cannot approve or change anything.
 
 ### What was changed after the test
-Five things, all in the part the rules write. On all 229 links, what the model is shown and the measured share of wording
+Six things, all in the part the rules write. On all 229 links, what the model is shown and the measured share of wording
 are the same as in the test.
 - Both false doubts were about a page that had been rewritten under its old title. When the titles are the same, the model
   is no longer asked, and the text says that the titles are the same. None of the 63 wrong pages had exactly the title of
@@ -183,6 +184,8 @@ are the same as in the test.
 - A page that LinkGuard had turned down was still called "the suggested page". Now the text says that nothing convincing
   was found, as the review screen does, and speaks of the closest page LinkGuard found.
 - When only part of a title changed, the text could quote a fragment, such as "Book a". It gives the whole title then.
+- When a link had only moved and the reviewer picked the archived copy instead, the text did not say that this is an
+  archived copy. Now it does.
 
 ### Why this model?
 Six models that fit a laptop, all under the Apache 2.0 licence, on the same 21 practice links with the final wording, one
